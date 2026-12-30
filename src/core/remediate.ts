@@ -28,6 +28,8 @@ export interface RemediationReport {
   results: RemediationResult[];
   /** The least invasive change that restores recovery, if the baseline fails. */
   best: RemediationResult | null;
+  /** A combination of changes found when no single change works. */
+  combined: RemediationResult | null;
 }
 
 /** Candidate fixes, ordered from least to most invasive. */
@@ -116,43 +118,93 @@ export function candidates(t: Topology): Candidate[] {
   return list;
 }
 
-/** Return a copy of the topology with one candidate fix applied. */
+/** Return a copy of the topology with one fix, or several joined by "+", applied. */
 export function applyFix(t: Topology, id: string): Topology {
   const out = cloneTopology(t);
-  candidates(t).find((c) => c.id === id)?.apply(out);
+  const all = candidates(t);
+  for (const part of id.split('+')) all.find((c) => c.id === part)?.apply(out);
   return out;
+}
+
+function evaluate(t: Topology, c: Pick<Candidate, 'id' | 'title' | 'change'>, seed?: number): RemediationResult {
+  const result = simulate(t, seed !== undefined ? { seed } : {});
+  const v = verdict(t, result);
+  return {
+    id: c.id,
+    title: c.title,
+    change: c.change,
+    verdict: v.kind,
+    recoverySuccess: v.recoverySuccess,
+    success: result.client.success,
+    p99: result.client.p99,
+    amplification: result.amplification,
+    fixes: !isFailure(v.kind),
+  };
+}
+
+const score = (r: { recoverySuccess: number; success: number }) => r.recoverySuccess * 2 + r.success;
+
+/**
+ * Greedy forward selection over at most `depth` changes, followed by a
+ * pruning pass that drops any change the combination does not need.
+ */
+function combine(t: Topology, pool: Candidate[], singles: RemediationResult[], seed?: number, depth = 3): RemediationResult | null {
+  const run = (set: Candidate[]) => {
+    const x = cloneTopology(t);
+    for (const c of set) c.apply(x);
+    return evaluate(x, { id: set.map((c) => c.id).join('+'), title: set.map((c) => c.title).join(' + '), change: set.map((c) => c.change).join(' ') }, seed);
+  };
+  const first = [...singles].sort((a, b) => score(b) - score(a))[0];
+  if (!first) return null;
+  let chosen = [pool.find((c) => c.id === first.id)!];
+  while (chosen.length < depth) {
+    let pick: { c: Candidate; r: RemediationResult } | null = null;
+    for (const c of pool) {
+      if (chosen.includes(c)) continue;
+      const r = run([...chosen, c]);
+      if (r.fixes) {
+        pick = { c, r };
+        break;
+      }
+      if (!pick || score(r) > score(pick.r)) pick = { c, r };
+    }
+    if (!pick) return null;
+    chosen = [...chosen, pick.c];
+    if (pick.r.fixes) {
+      let result = pick.r;
+      for (const c of [...chosen]) {
+        if (chosen.length === 1) break;
+        const rest = chosen.filter((x) => x !== c);
+        const r = run(rest);
+        if (r.fixes) {
+          chosen = rest;
+          result = r;
+        }
+      }
+      return result;
+    }
+  }
+  return null;
 }
 
 /** Simulate each candidate fix and rank the ones that restore recovery. */
 export function remediate(t: Topology, seed?: number): RemediationReport {
-  const run = (x: Topology) => {
-    const r = simulate(x, seed !== undefined ? { seed } : {});
-    return { result: r, verdict: verdict(x, r) };
-  };
-  const base = run(t);
-  const results: RemediationResult[] = candidates(t).map((c) => {
+  const base = evaluate(t, { id: 'base', title: '', change: '' }, seed);
+  const pool = candidates(t);
+  const results = pool.map((c) => {
     const variant = cloneTopology(t);
     c.apply(variant);
-    const { result, verdict: v } = run(variant);
-    return {
-      id: c.id,
-      title: c.title,
-      change: c.change,
-      verdict: v.kind,
-      recoverySuccess: v.recoverySuccess,
-      success: result.client.success,
-      p99: result.client.p99,
-      amplification: result.amplification,
-      fixes: !isFailure(v.kind),
-    };
+    return evaluate(variant, c, seed);
   });
 
   // Array.prototype.sort is stable, so ties keep the least invasive fix first.
-  const best = isFailure(base.verdict.kind) ? (results.find((r) => r.fixes) ?? null) : null;
+  const best = base.fixes ? null : (results.find((r) => r.fixes) ?? null);
+  const combined = base.fixes || best ? null : combine(t, pool, results, seed);
   results.sort((a, b) => Number(b.fixes) - Number(a.fixes) || (a.fixes ? 0 : b.recoverySuccess - a.recoverySuccess));
   return {
-    baseline: { verdict: base.verdict.kind, recoverySuccess: base.verdict.recoverySuccess, success: base.result.client.success },
+    baseline: { verdict: base.verdict, recoverySuccess: base.recoverySuccess, success: base.success },
     results,
     best,
+    combined,
   };
 }

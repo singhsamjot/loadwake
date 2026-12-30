@@ -1,4 +1,5 @@
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { findingAnnotations, verdictAnnotation } from './github.js';
 import { ensemble } from '../core/ensemble.js';
 import { analyze } from '../core/analyze.js';
 import { ConfigError, LIMITS, formatDuration, parseTopology, serializeTopology } from '../core/parse.js';
@@ -8,7 +9,7 @@ import { sweep } from '../core/sweep.js';
 import { isFailure, verdict, type VerdictKind } from '../core/verdict.js';
 import type { Topology } from '../core/model.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 const HELP = `loadwake ${VERSION} - find retry storms and metastable failures before they ship
 
@@ -22,6 +23,7 @@ Usage
 
 Options
   --json                 Emit JSON instead of text
+  --github               With check or simulate, emit GitHub Actions annotations
   --seed <n>             Override the simulation seed
   --runs <n>             With simulate, run n seeds and report how often it fails
   --max-failure <ratio>  With --runs, tolerated share of failing runs (default 0)
@@ -44,6 +46,7 @@ interface Args {
   command: string;
   file: string | null;
   json: boolean;
+  github: boolean;
   seed?: number;
   rps?: number;
   runs?: number;
@@ -59,7 +62,7 @@ interface Args {
 class UsageError extends Error {}
 
 function parseArgs(argv: string[]): Args {
-  const args: Args = { command: '', file: null, json: false, color: process.stdout.isTTY === true && !process.env.NO_COLOR };
+  const args: Args = { command: '', file: null, json: false, github: false, color: process.stdout.isTTY === true && !process.env.NO_COLOR };
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
@@ -75,6 +78,7 @@ function parseArgs(argv: string[]): Args {
     };
     switch (a) {
       case '--json': args.json = true; break;
+      case '--github': args.github = true; break;
       case '--no-color': args.color = false; break;
       case '--seed': args.seed = num(); break;
       case '--runs': args.runs = num(); break;
@@ -102,6 +106,7 @@ function parseArgs(argv: string[]): Args {
   if (args.maxFailure !== undefined && (args.maxFailure < 0 || args.maxFailure > 1)) throw new UsageError('--max-failure must be between 0 and 1');
   if (args.maxFailure !== undefined && args.runs === undefined) throw new UsageError('--max-failure requires --runs');
   if (args.runs !== undefined && args.command !== 'simulate') throw new UsageError('--runs is only supported by simulate');
+  if (args.github && (!['check', 'simulate'].includes(args.command) || args.json || args.runs !== undefined)) throw new UsageError('--github works with check or a single simulate run, without --json');
   if (args.out) args.color = false;
   return args;
 }
@@ -114,6 +119,8 @@ const paint = (on: boolean) => ({
   bold: (s: string) => (on ? `\u001b[1m${s}\u001b[0m` : s),
 });
 
+let source = '';
+
 function load(args: Args): Topology {
   if (!args.file) throw new UsageError(`${args.command} needs a topology file`);
   let text: string;
@@ -123,6 +130,7 @@ function load(args: Args): Topology {
   } catch (e) {
     throw new UsageError(`cannot read ${args.file}: ${(e as Error).message}`);
   }
+  source = text;
   const t = parseTopology(text);
   if (args.rps !== undefined) {
     if ((args.rps * t.simulation.duration) / 1000 > LIMITS.requests) throw new UsageError(`--rps would generate over ${LIMITS.requests} requests`);
@@ -166,7 +174,8 @@ const gateVerdict = (t: Topology, k: VerdictKind) => gate(t, isFailure(k));
 function recommendation(rep: RemediationReport): string {
   if (!isFailure(rep.baseline.verdict)) return 'No fix needed: the system already recovers.';
   if (rep.best) return `Recommended: ${rep.best.title}. ${rep.best.change}`;
-  return 'No single change restores recovery. Combine fixes or add capacity.';
+  if (rep.combined) return `Recommended combination: ${rep.combined.title}. ${rep.combined.change}`;
+  return 'No combination of up to three changes restores recovery. Revisit capacity or the design.';
 }
 
 export function main(argv: string[]): number {
@@ -197,7 +206,9 @@ export function main(argv: string[]): number {
       case 'check': {
         const t = load(args);
         const a = analyze(t);
-        if (args.json) {
+        if (args.github) {
+          if (a.findings.length) emit(args, findingAnnotations(a.findings, args.file!, source));
+        } else if (args.json) {
           emit(args, JSON.stringify(a, null, 2));
         } else {
           const lines = [c.bold(`${t.name}: static analysis`), ''];
@@ -239,7 +250,9 @@ export function main(argv: string[]): number {
         }
         const r = simulate(t);
         const v = verdict(t, r);
-        if (args.json) {
+        if (args.github) {
+          emit(args, verdictAnnotation(v, args.file!));
+        } else if (args.json) {
           emit(args, JSON.stringify({ verdict: v, simulation: r }, null, 2));
         } else {
           const tone = v.kind === 'healthy' ? c.green : v.kind === 'degraded' ? c.yellow : c.red;
@@ -293,7 +306,8 @@ export function main(argv: string[]): number {
       case 'fix': {
         const t = load(args);
         const rep = remediate(t);
-        if (args.apply && rep.best) writeFileSync(args.apply, serializeTopology(applyFix(t, rep.best.id)));
+        const chosen = rep.best ?? rep.combined;
+        if (args.apply && chosen) writeFileSync(args.apply, serializeTopology(applyFix(t, chosen.id)));
         if (args.json) {
           emit(args, JSON.stringify(rep, null, 2));
         } else {
@@ -304,7 +318,7 @@ export function main(argv: string[]): number {
             lines.push(c.dim(`       ${r.change}`));
           }
           lines.push('', `  ${recommendation(rep)}`);
-          if (args.apply && rep.best) lines.push(`  wrote ${args.apply}`);
+          if (args.apply && chosen) lines.push(`  wrote ${args.apply}`);
           emit(args, lines.join('\n'));
         }
         return gateVerdict(t, rep.baseline.verdict);

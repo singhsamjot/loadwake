@@ -2,6 +2,8 @@
 
 <h1 align="center">loadwake</h1>
 
+<p align="center"><a href="https://github.com/singhsamjot/loadwake/actions/workflows/ci.yml"><img src="https://github.com/singhsamjot/loadwake/actions/workflows/ci.yml/badge.svg" alt="CI status"></a></p>
+
 <p align="center"><b>Find retry storms and metastable failures in your service graph before they ship.</b></p>
 
 <p align="center">
@@ -22,7 +24,9 @@ loadwake lets you describe services, timeouts, retries, queues and capacity in Y
 - **Deterministic simulation** of timeouts, backoff and jitter, retry budgets, circuit breakers, deadline propagation, fan-out and overlapping faults.
 - **A verdict** of `healthy`, `degraded`, `metastable` or `collapsed`, based on whether success returns after the trigger is removed.
 - **Load sweep** that finds the traffic level where the system stops recovering.
-- **Fix search** that simulates each candidate change and recommends the least invasive one that works.
+- **Fix search** that simulates each candidate change and recommends the least invasive one, or combination, that works.
+- **Multi-seed runs** that report how often a design fails near its tipping point.
+- **Shareable links** in the browser demo, with the topology compressed into the URL.
 
 ## Quick start
 
@@ -121,8 +125,11 @@ Keep a topology file next to your service configuration and fail the pull reques
 - uses: actions/checkout@v7
   with: { repository: singhsamjot/loadwake, path: .loadwake }
 - run: npm ci --prefix .loadwake
-- run: node .loadwake/dist/cli.js simulate ops/topology.yaml
+- run: node .loadwake/dist/cli.js check ops/topology.yaml --github
+- run: node .loadwake/dist/cli.js simulate ops/topology.yaml --github
 ```
+
+`--github` turns findings into annotations on the matching lines of the pull request.
 
 ## Architecture
 

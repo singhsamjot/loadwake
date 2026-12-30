@@ -1,6 +1,6 @@
 {
   "name": "loadwake",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Find retry storms and metastable failures in a service call graph before they ship.",
   "type": "module",
   "license": "MIT",

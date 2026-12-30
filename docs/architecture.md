@@ -60,7 +60,7 @@ Near the tipping point, outcomes vary with the seed. `ensemble.ts` repeats the r
 
 ## Sweep and remediation
 
-`sweep.ts` reruns the simulation across a range of loads. `remediate.ts` tries one change at a time, ordered from least to most invasive, and recommends the first that restores recovery.
+`sweep.ts` reruns the simulation across a range of loads. `remediate.ts` tries one change at a time, ordered from least to most invasive, and recommends the first that restores recovery. When none works alone, a greedy search combines up to three changes and then drops any that turn out to be unnecessary.
 
 ## Limits
 

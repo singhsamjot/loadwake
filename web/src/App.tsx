@@ -3,6 +3,7 @@ import type { Analysis } from '../../src/core/analyze.js';
 import type { Topology } from '../../src/core/model.js';
 import { formatDuration, parseTopology, serializeTopology } from '../../src/core/parse.js';
 import { applyFix, type RemediationReport } from '../../src/core/remediate.js';
+import { decodeShare, encodeShare } from '../../src/core/share.js';
 import type { SimResult } from '../../src/core/simulate.js';
 import type { SweepResult } from '../../src/core/sweep.js';
 import { isFailure, type Verdict } from '../../src/core/verdict.js';
@@ -21,6 +22,7 @@ interface Outcome {
 }
 
 const initial = EXAMPLES.find((e) => `#${e.id}` === location.hash) ?? EXAMPLES[0]!;
+const shared = location.hash.startsWith('#t=') ? location.hash.slice(3) : null;
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
@@ -32,8 +34,9 @@ function Metric({ label, value }: { label: string; value: string }) {
 }
 
 export function App() {
-  const [example, setExample] = useState(initial.id);
-  const [yaml, setYaml] = useState(initial.yaml);
+  const [example, setExample] = useState(shared ? '' : initial.id);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [yaml, setYaml] = useState(shared ? '' : initial.yaml);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [sweepResult, setSweepResult] = useState<SweepResult | null>(null);
   const [fixes, setFixes] = useState<{ report: RemediationReport; source: string } | null>(null);
@@ -80,7 +83,23 @@ export function App() {
   );
 
   useEffect(() => {
-    run('simulate', initial.yaml);
+    if (!shared) {
+      run('simulate', initial.yaml);
+      return stop;
+    }
+    let live = true;
+    decodeShare(shared).then(
+      (text) => {
+        if (!live) return;
+        setYaml(text);
+        run('simulate', text);
+      },
+      (e: Error) => live && setError(e.message),
+    );
+    return () => {
+      live = false;
+      stop();
+    };
     return stop;
   }, [run, stop]);
 
@@ -98,6 +117,18 @@ export function App() {
     const next = serializeTopology(applyFix(parseTopology(fixes.source), id));
     setYaml(next);
     run('simulate', next);
+  };
+
+  const share = async () => {
+    const url = `${location.origin}${location.pathname}#t=${await encodeShare(yaml)}`;
+    history.replaceState(null, '', url);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied('Link copied');
+    } catch {
+      setCopied('Link is in the address bar');
+    }
+    setTimeout(() => setCopied(null), 2500);
   };
 
   const findings = outcome?.analysis.findings ?? [];
@@ -120,6 +151,7 @@ export function App() {
           <section className="panel">
             <h2>Topology</h2>
             <select aria-label="Example topology" value={example} onChange={(e) => choose(e.target.value)}>
+              {example === '' && <option value="">Shared topology</option>}
               {EXAMPLES.map((x) => (
                 <option key={x.id} value={x.id}>
                   {x.label}
@@ -135,6 +167,9 @@ export function App() {
               </button>
               <button onClick={() => run('fix', yaml)} disabled={!!busy}>
                 {busy === 'fix' ? 'Searching…' : 'Find fixes'}
+              </button>
+              <button onClick={share} disabled={!yaml}>
+                {copied ?? 'Share'}
               </button>
             </div>
             {error && (
@@ -188,7 +223,9 @@ export function App() {
                   ? 'This topology already recovers. The table shows how each change affects it.'
                   : fixes.report.best
                     ? `Least invasive fix: ${fixes.report.best.title}.`
-                    : 'No single change restores recovery. Combine fixes or add capacity.'}
+                    : fixes.report.combined
+                      ? 'No single change works, but this combination does.'
+                      : 'No combination of up to three changes restores recovery.'}
               </p>
               <div className="scroll">
                 <table>
@@ -196,7 +233,7 @@ export function App() {
                     <tr><th>Change</th><th>Verdict</th><th>Overall success</th><th>p99</th><th /></tr>
                   </thead>
                   <tbody>
-                    {fixes.report.results.map((r) => (
+                    {(fixes.report.combined ? [fixes.report.combined, ...fixes.report.results] : fixes.report.results).map((r) => (
                       <tr key={r.id}>
                         <td>
                           <strong>{r.title}</strong>
