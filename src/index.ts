@@ -4,6 +4,7 @@ export * from './core/analyze.js';
 export * from './core/simulate.js';
 export * from './core/verdict.js';
 export * from './core/sweep.js';
+export * from './core/ensemble.js';
 export * from './core/remediate.js';
 export { Rng } from './core/rng.js';
 

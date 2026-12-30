@@ -56,6 +56,8 @@ Outcomes and attempts are attributed to the time bucket in which the originating
 
 Leave enough time after the last fault for a slow but genuine recovery. A run that ends too early can report a slow recovery as metastable.
 
+Near the tipping point, outcomes vary with the seed. `ensemble.ts` repeats the run over consecutive seeds and reports the failure rate with a 95% Wilson score interval.
+
 ## Sweep and remediation
 
 `sweep.ts` reruns the simulation across a range of loads. `remediate.ts` tries one change at a time, ordered from least to most invasive, and recommends the first that restores recovery.

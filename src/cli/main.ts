@@ -1,4 +1,5 @@
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { ensemble } from '../core/ensemble.js';
 import { analyze } from '../core/analyze.js';
 import { ConfigError, LIMITS, formatDuration, parseTopology, serializeTopology } from '../core/parse.js';
 import { applyFix, remediate, type RemediationReport } from '../core/remediate.js';
@@ -22,6 +23,8 @@ Usage
 Options
   --json                 Emit JSON instead of text
   --seed <n>             Override the simulation seed
+  --runs <n>             With simulate, run n seeds and report how often it fails
+  --max-failure <ratio>  With --runs, tolerated share of failing runs (default 0)
   --rps <n>              Override client requests per second
   --from <n> --to <n>    Load range for sweep
   --steps <n>            Number of sweep points (default 8)
@@ -43,6 +46,8 @@ interface Args {
   json: boolean;
   seed?: number;
   rps?: number;
+  runs?: number;
+  maxFailure?: number;
   from?: number;
   to?: number;
   steps?: number;
@@ -72,6 +77,8 @@ function parseArgs(argv: string[]): Args {
       case '--json': args.json = true; break;
       case '--no-color': args.color = false; break;
       case '--seed': args.seed = num(); break;
+      case '--runs': args.runs = num(); break;
+      case '--max-failure': args.maxFailure = num(); break;
       case '--rps': args.rps = num(); break;
       case '--from': args.from = num(); break;
       case '--to': args.to = num(); break;
@@ -91,6 +98,10 @@ function parseArgs(argv: string[]): Args {
   if (args.seed !== undefined && (!Number.isInteger(args.seed) || args.seed < 0 || args.seed > 2 ** 32 - 1)) throw new UsageError('--seed must be a 32-bit unsigned integer');
   if (args.rps !== undefined && args.rps <= 0) throw new UsageError('--rps must be positive');
   if (args.steps !== undefined && (args.steps < 2 || args.steps > 40)) throw new UsageError('--steps must be between 2 and 40');
+  if (args.runs !== undefined && (!Number.isInteger(args.runs) || args.runs < 1 || args.runs > 100)) throw new UsageError('--runs must be an integer between 1 and 100');
+  if (args.maxFailure !== undefined && (args.maxFailure < 0 || args.maxFailure > 1)) throw new UsageError('--max-failure must be between 0 and 1');
+  if (args.maxFailure !== undefined && args.runs === undefined) throw new UsageError('--max-failure requires --runs');
+  if (args.runs !== undefined && args.command !== 'simulate') throw new UsageError('--runs is only supported by simulate');
   if (args.out) args.color = false;
   return args;
 }
@@ -207,6 +218,25 @@ export function main(argv: string[]): number {
 
       case 'simulate': {
         const t = load(args);
+        if (args.runs !== undefined) {
+          if ((t.client.rps * t.simulation.duration * args.runs) / 1000 > LIMITS.requests * 10) {
+            throw new UsageError(`--runs would generate over ${LIMITS.requests * 10} requests in total`);
+          }
+          const e = ensemble(t, args.runs);
+          if (args.json) emit(args, JSON.stringify(e, null, 2));
+          else {
+            const [lo, hi] = e.failureInterval;
+            emit(args, [
+              c.bold(`${t.name}: ${e.runs.length} runs`),
+              '',
+              ...Object.entries(e.counts).filter(([, n]) => n > 0).map(([k, n]) => `  ${k.padEnd(12)} ${String(n).padStart(4)}`),
+              '',
+              `  failure rate ${pct(e.failureRate)} (95% interval ${pct(lo)} to ${pct(hi)})`,
+              `  mean success ${pct(e.meanSuccess)}   mean after fault ${pct(e.meanRecovery)}`,
+            ].join('\n'));
+          }
+          return gate(t, e.failureRate > (args.maxFailure ?? 0));
+        }
         const r = simulate(t);
         const v = verdict(t, r);
         if (args.json) {

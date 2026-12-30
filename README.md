@@ -69,6 +69,7 @@ docker run --rm -v "$PWD:/work" loadwake simulate examples/checkout.yaml
 | --- | --- |
 | `loadwake check <file>` | Static analysis of timeouts, retries and capacity |
 | `loadwake simulate <file>` | Run the simulation and print a verdict |
+| `loadwake simulate <file> --runs 20 [--max-failure 0.1]` | Repeat over several seeds and report the failure rate with a 95% interval |
 | `loadwake sweep <file> [--from N --to N --steps N]` | Find the load where recovery fails |
 | `loadwake fix <file> [--apply fixed.yaml]` | Rank candidate fixes and optionally write the fixed topology |
 | `loadwake report <file> [--out report.md]` | Full Markdown report |
