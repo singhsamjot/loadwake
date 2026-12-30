@@ -1,10 +1,10 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { analyze } from '../core/analyze.js';
-import { ConfigError, formatDuration, parseTopology, serializeTopology } from '../core/parse.js';
-import { remediate } from '../core/remediate.js';
+import { ConfigError, LIMITS, formatDuration, parseTopology, serializeTopology } from '../core/parse.js';
+import { applyFix, remediate, type RemediationReport } from '../core/remediate.js';
 import { simulate } from '../core/simulate.js';
 import { sweep } from '../core/sweep.js';
-import { verdict } from '../core/verdict.js';
+import { isFailure, verdict, type VerdictKind } from '../core/verdict.js';
 import type { Topology } from '../core/model.js';
 
 const VERSION = '0.1.0';
@@ -25,10 +25,13 @@ Options
   --rps <n>              Override client requests per second
   --from <n> --to <n>    Load range for sweep
   --steps <n>            Number of sweep points (default 8)
+  --apply <file>         With fix, write the topology with the recommended fix applied
   --out <file>           Write output to a file
   --no-color             Disable ANSI colour
   -h, --help             Show this help
   -v, --version          Show the version
+
+Use - as <file> to read from stdin.
 
 Exit codes
   0  policy satisfied      1  policy violated      2  invalid input or usage
@@ -44,6 +47,7 @@ interface Args {
   to?: number;
   steps?: number;
   out?: string;
+  apply?: string;
   color: boolean;
 }
 
@@ -73,16 +77,21 @@ function parseArgs(argv: string[]): Args {
       case '--to': args.to = num(); break;
       case '--steps': args.steps = num(); break;
       case '--out': args.out = value(); break;
+      case '--apply': args.apply = value(); break;
       case '-h': case '--help': args.command = 'help'; break;
       case '-v': case '--version': args.command = 'version'; break;
       default:
-        if (a.startsWith('-')) throw new UsageError(`unknown option ${a}`);
+        if (a.startsWith('-') && a !== '-') throw new UsageError(`unknown option ${a}`);
         rest.push(a);
     }
   }
   if (!args.command) args.command = rest[0] ?? 'help';
-  args.file = rest[1] ?? (args.command === 'help' || args.command === 'version' ? null : rest[0] ?? null);
-  if (rest.length && ['help', 'version'].includes(args.command)) args.file = null;
+  if (rest.length > 2) throw new UsageError(`unexpected argument ${rest[2]}`);
+  args.file = rest[1] ?? null;
+  if (args.seed !== undefined && (!Number.isInteger(args.seed) || args.seed < 0 || args.seed > 2 ** 32 - 1)) throw new UsageError('--seed must be a 32-bit unsigned integer');
+  if (args.rps !== undefined && args.rps <= 0) throw new UsageError('--rps must be positive');
+  if (args.steps !== undefined && (args.steps < 2 || args.steps > 40)) throw new UsageError('--steps must be between 2 and 40');
+  if (args.out) args.color = false;
   return args;
 }
 
@@ -98,12 +107,16 @@ function load(args: Args): Topology {
   if (!args.file) throw new UsageError(`${args.command} needs a topology file`);
   let text: string;
   try {
+    if (args.file !== '-' && statSync(args.file).size > LIMITS.inputBytes) throw new Error('file is too large');
     text = args.file === '-' ? readFileSync(0, 'utf8') : readFileSync(args.file, 'utf8');
   } catch (e) {
     throw new UsageError(`cannot read ${args.file}: ${(e as Error).message}`);
   }
   const t = parseTopology(text);
-  if (args.rps !== undefined) t.client.rps = args.rps;
+  if (args.rps !== undefined) {
+    if ((args.rps * t.simulation.duration) / 1000 > LIMITS.requests) throw new UsageError(`--rps would generate over ${LIMITS.requests} requests`);
+    t.client.rps = args.rps;
+  }
   if (args.seed !== undefined) t.simulation.seed = args.seed;
   return t;
 }
@@ -115,7 +128,14 @@ function pct(x: number): string {
 /** Sparkline of a 0..1 series using block characters. */
 function sparkline(values: number[]): string {
   const blocks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-  return values.map((v) => blocks[Math.min(7, Math.max(0, Math.round(v * 7)))]!).join('');
+  const cols = Math.min(60, values.length);
+  let out = '';
+  for (let i = 0; i < cols; i++) {
+    const part = values.slice(Math.floor((i * values.length) / cols), Math.floor(((i + 1) * values.length) / cols));
+    const v = part.reduce((a, b) => a + b, 0) / part.length;
+    out += blocks[Math.min(7, Math.max(0, Math.round(v * 7)))];
+  }
+  return out;
 }
 
 function emit(args: Args, text: string): void {
@@ -127,6 +147,15 @@ function policyFailed(t: Topology, severities: string[]): boolean {
   if (t.policy.failOn === 'never') return false;
   if (t.policy.failOn === 'warning') return severities.some((s) => s === 'error' || s === 'warning');
   return severities.includes('error');
+}
+
+const gate = (t: Topology, failed: boolean) => (failed && t.policy.failOn !== 'never' ? 1 : 0);
+const gateVerdict = (t: Topology, k: VerdictKind) => gate(t, isFailure(k));
+
+function recommendation(rep: RemediationReport): string {
+  if (!isFailure(rep.baseline.verdict)) return 'No fix needed: the system already recovers.';
+  if (rep.best) return `Recommended: ${rep.best.title}. ${rep.best.change}`;
+  return 'No single change restores recovery. Combine fixes or add capacity.';
 }
 
 export function main(argv: string[]): number {
@@ -203,7 +232,7 @@ export function main(argv: string[]): number {
           if (r.truncated) lines.push('', c.yellow('  run truncated at the request cap'));
           emit(args, lines.join('\n'));
         }
-        return v.kind === 'metastable' || v.kind === 'collapsed' ? 1 : 0;
+        return gateVerdict(t, v.kind);
       }
 
       case 'sweep': {
@@ -221,28 +250,34 @@ export function main(argv: string[]): number {
             const tone = p.verdict === 'healthy' ? c.green : p.verdict === 'degraded' ? c.yellow : c.red;
             lines.push(`  ${p.rps.toFixed(1).padStart(8)} req/s  ${pct(p.recoverySuccess).padStart(7)} recovered  p99 ${formatDuration(p.p99).padStart(8)}  ${p.amplification.toFixed(2)}x  ${tone(p.verdict)}`);
           }
-          lines.push('', `  safe up to ${s.safeRps ?? 'below the swept range'} req/s`, `  tips over at ${s.tippingRps ?? 'no point in the swept range'} req/s`);
+          lines.push(
+            '',
+            s.safeRps === null ? '  no load in this range recovers' : `  recovers up to ${s.safeRps} req/s`,
+            s.tippingRps === null ? '  no tipping point in this range' : `  tips over at ${s.tippingRps} req/s`,
+          );
           emit(args, lines.join('\n'));
         }
-        return s.tippingRps !== null && s.tippingRps <= t.client.rps ? 1 : 0;
+        return gate(t, s.tippingRps !== null && s.tippingRps <= t.client.rps);
       }
 
       case 'fix': {
         const t = load(args);
         const rep = remediate(t);
+        if (args.apply && rep.best) writeFileSync(args.apply, serializeTopology(applyFix(t, rep.best.id)));
         if (args.json) {
           emit(args, JSON.stringify(rep, null, 2));
         } else {
           const lines = [c.bold(`${t.name}: remediation search`), '', `  baseline ${rep.baseline.verdict} (${pct(rep.baseline.recoverySuccess)} after the fault)`, ''];
           for (const r of rep.results) {
             const tone = r.fixes ? c.green : c.red;
-            lines.push(`  ${tone(r.fixes ? 'fixes ' : 'no    ')} ${r.title.padEnd(20)} ${r.verdict.padEnd(11)} ${pct(r.recoverySuccess).padStart(7)} recovered  p99 ${formatDuration(r.p99)}`);
-            lines.push(c.dim(`         ${r.change}`));
+            lines.push(`  ${tone(r.fixes ? 'pass' : 'fail')} ${r.title.padEnd(22)} ${r.verdict.padEnd(11)} ${pct(r.recoverySuccess).padStart(7)} recovered  p99 ${formatDuration(r.p99)}`);
+            lines.push(c.dim(`       ${r.change}`));
           }
-          lines.push('', rep.best ? c.green(`  recommended: ${rep.best.title} - ${rep.best.change}`) : c.red('  no single change restores recovery; combine fixes or add capacity'));
+          lines.push('', `  ${recommendation(rep)}`);
+          if (args.apply && rep.best) lines.push(`  wrote ${args.apply}`);
           emit(args, lines.join('\n'));
         }
-        return rep.baseline.verdict === 'metastable' || rep.baseline.verdict === 'collapsed' ? 1 : 0;
+        return gateVerdict(t, rep.baseline.verdict);
       }
 
       case 'report': {
@@ -286,16 +321,16 @@ export function main(argv: string[]): number {
             '',
             '## Remediation',
             '',
-            '| Change | Verdict | Recovered | Fixes |',
+            '| Change | Verdict | Recovered | Recovers |',
             '| --- | --- | --- | --- |',
             ...fix.results.map((x) => `| ${x.title} | ${x.verdict} | ${pct(x.recoverySuccess)} | ${x.fixes ? 'yes' : 'no'} |`),
             '',
-            fix.best ? `Recommended: **${fix.best.title}**. ${fix.best.change}` : 'No single change restores recovery.',
+            recommendation(fix),
             '',
           ];
           emit(args, md.join('\n'));
         }
-        return v.kind === 'metastable' || v.kind === 'collapsed' ? 1 : 0;
+        return gateVerdict(t, v.kind);
       }
 
       default:

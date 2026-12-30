@@ -1,6 +1,6 @@
 import { cloneTopology, type Topology } from './model.js';
 import { simulate } from './simulate.js';
-import { verdict, type VerdictKind } from './verdict.js';
+import { isFailure, verdict, type VerdictKind } from './verdict.js';
 
 export interface SweepPoint {
   rps: number;
@@ -31,14 +31,15 @@ export function sweep(t: Topology, opts: SweepOptions = {}): SweepResult {
   const base = t.client.rps;
   const from = opts.from ?? base * 0.25;
   const to = opts.to ?? base * 2;
-  const steps = Math.max(2, Math.min(40, opts.steps ?? 8));
+  if (!(from > 0) || !(to > from)) throw new RangeError('sweep range must satisfy 0 < from < to');
+  if ((to * t.simulation.duration) / 1000 > 200_000) throw new RangeError('sweep would generate over 200000 requests per run; lower --to');
+  const steps = Math.max(2, Math.min(40, Math.round(opts.steps ?? 8)));
   const points: SweepPoint[] = [];
 
   for (let i = 0; i < steps; i++) {
     const rps = from + ((to - from) * i) / (steps - 1);
     const variant = cloneTopology(t);
     variant.client.rps = rps;
-    // Keep each run affordable: the request cap in the parser already bounds this.
     const result = simulate(variant, opts.seed !== undefined ? { seed: opts.seed } : {});
     const v = verdict(variant, result);
     points.push({
@@ -51,8 +52,7 @@ export function sweep(t: Topology, opts: SweepOptions = {}): SweepResult {
     });
   }
 
-  const bad = (p: SweepPoint) => p.verdict === 'metastable' || p.verdict === 'collapsed';
-  const firstBad = points.findIndex(bad);
+  const firstBad = points.findIndex((p) => isFailure(p.verdict));
   const safe = firstBad === -1 ? points[points.length - 1]! : firstBad === 0 ? null : points[firstBad - 1]!;
   return {
     points,

@@ -233,6 +233,7 @@ export function normalize(doc: unknown): Topology {
     call: readCall(r, c.call ?? (root.client === undefined ? { to: '' } : undefined), 'client.call'),
   };
   if (client.call.optional) r.fail('client.call.optional', 'the client call cannot be optional');
+  if (client.call.fanout !== 1) r.fail('client.call.fanout', 'raise client.rps instead of fanning out the client call');
 
   const checkRef = (call: Call, p: string) => {
     if (call.to && !Object.hasOwn(services, call.to)) r.fail(`${p}.to`, `unknown service "${call.to}"`);

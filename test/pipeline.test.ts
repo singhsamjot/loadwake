@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseTopology } from '../src/core/parse.js';
 import { remediate } from '../src/core/remediate.js';
 import { sweep } from '../src/core/sweep.js';
@@ -45,6 +45,12 @@ describe('run', () => {
 });
 
 describe('cli', () => {
+  beforeAll(() => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+  afterAll(() => vi.restoreAllMocks());
+
   it('prints help and version', () => {
     expect(main(['--help'])).toBe(0);
     expect(main(['--version'])).toBe(0);
@@ -67,7 +73,7 @@ describe('cli', () => {
   });
 
   it('emits JSON for simulate', () => {
-    expect([0, 1]).toContain(main(['simulate', 'examples/checkout-hardened.yaml', '--json']));
+    expect(main(['simulate', 'examples/checkout-hardened.yaml', '--json'])).toBe(0);
   });
 
   it('formats a topology', () => {

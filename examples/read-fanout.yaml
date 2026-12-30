@@ -1,10 +1,10 @@
-# A read path with wide fan-out. Each request fans out to 8 shard reads, so a
-# single retry multiplies quickly. Useful for exploring amplification limits.
+# A read path with wide fan-out. Each request reads 8 shards concurrently, so
+# one slow shard fails the whole request.
 name: read-fanout
 description: Feed service fanning out to cache shards.
 
 client:
-  rps: 40
+  rps: 100
   call:
     to: feed
     timeout: 1s
@@ -30,23 +30,23 @@ services:
         fanout: 8
 
   shard:
-    concurrency: 64
-    queue: 256
-    latency: 6ms
+    concurrency: 24
+    queue: 96
+    latency: 15ms
     dropExpired: true
 
 simulation:
-  duration: 45s
+  duration: 30s
   seed: 11
   faults:
     - service: shard
-      start: 12s
-      duration: 8s
-      capacity: 0.4
+      start: 8s
+      duration: 6s
+      capacity: 0.5
       latency: 2
 
 policy:
-  maxAmplification: 12
+  maxAmplification: 4
   maxUtilization: 0.85
   minRecovery: 0.95
   failOn: warning

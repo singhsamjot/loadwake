@@ -1,0 +1,41 @@
+# An agent backend where the app, the agent runtime and the LLM gateway each
+# retry independently. A short provider slowdown saturates the gateway.
+name: llm-gateway
+description: Agent backend calling an LLM provider through a shared gateway.
+
+client:
+  rps: 12
+  call: { to: app, timeout: 20s, retries: 1, backoff: 500ms }
+
+services:
+  app:
+    concurrency: 200
+    queue: 400
+    latency: 20ms
+    calls:
+      - { to: agent, timeout: 15s, retries: 1, backoff: 200ms }
+
+  agent:
+    concurrency: 150
+    queue: 300
+    latency: 50ms
+    calls:
+      - { to: retriever, timeout: 1s, retries: 1, backoff: 50ms }
+      - { to: gateway, timeout: 8s, retries: 2, backoff: 100ms, fanout: 2 }
+
+  retriever: { concurrency: 20, queue: 100, latency: 40ms }
+
+  gateway:
+    concurrency: 120
+    queue: 600
+    latency: 10ms
+    calls:
+      - { to: provider, timeout: 6s, retries: 1, backoff: 200ms }
+
+  provider: { concurrency: 60, queue: 600, latency: 1500ms, variability: 0.4 }
+
+simulation:
+  duration: 4m
+  seed: 21
+  faults:
+    - { service: provider, start: 40s, duration: 30s, latency: 2.5, errorRate: 0.2 }

@@ -16,7 +16,7 @@ export interface EdgeStats {
   index: number;
   /** Original (non-retry) requests per second offered to this edge. */
   rps: number;
-  /** Worst-case attempts per original request: (1 + retries) * fanout. */
+  /** Sustained worst-case attempts per original request on this edge. */
   maxAttempts: number;
   /** Worst-case time the caller can spend on this edge, including retries and backoff. */
   worstCaseMs: number;
@@ -39,9 +39,9 @@ export interface Analysis {
   findings: Finding[];
   services: ServiceStats[];
   edges: EdgeStats[];
-  /** Worst-case attempts at the deepest service per client request. */
+  /** Worst-case sustained attempts relative to nominal traffic at the worst service. */
   amplification: number;
-  /** Longest worst-case latency path from the client, ms. */
+  /** Longest time a client can wait, including every retry, ms. */
   criticalPathMs: number;
 }
 
@@ -53,6 +53,11 @@ function backoffTotal(c: Call): number {
     b *= c.backoffMultiplier;
   }
   return total;
+}
+
+/** Sustained attempts per request on one edge. A retry budget caps the average. */
+export function edgeAmplification(c: Call): number {
+  return 1 + (c.retryBudget === null ? c.retries : Math.min(c.retries, c.retryBudget));
 }
 
 /** Worst-case time a caller spends on one edge, including every retry. */
@@ -75,7 +80,7 @@ export function analyze(t: Topology): Analysis {
       to: c.to,
       index,
       rps: original,
-      maxAttempts: (1 + c.retries) * c.fanout,
+      maxAttempts: edgeAmplification(c),
       worstCaseMs: edgeWorstCase(c),
     });
     rps.set(c.to, (rps.get(c.to) ?? 0) + original);
@@ -93,7 +98,8 @@ export function analyze(t: Topology): Analysis {
     const s = t.services[name]!;
     let downstream = 0;
     for (const c of s.calls) {
-      const each = (serviceTime.get(c.to) ?? t.services[c.to]!.latency) * c.fanout * c.probability;
+      // Fan-out calls run concurrently, so they cost one round trip.
+      const each = (serviceTime.get(c.to) ?? t.services[c.to]!.latency) * c.probability;
       downstream = s.mode === 'parallel' ? Math.max(downstream, each) : downstream + each;
     }
     serviceTime.set(name, s.latency + downstream);
@@ -108,27 +114,30 @@ export function analyze(t: Topology): Analysis {
 
   // --- Findings -----------------------------------------------------------
   for (const { from, call, index } of edges(t)) {
+    if (from !== CLIENT && !serviceTime.has(from)) continue;
     const label = `${from} -> ${call.to}`;
-    const where = [`${from}.calls[${index}]`];
+    const where = [from === CLIENT ? 'client.call' : `${from}.calls[${index}]`];
     const callee = t.services[call.to]!;
+    const typical = serviceTime.get(call.to)!;
 
     // Timeout inversion: the caller gives up before the callee can answer.
-    const calleeWorst = callee.latency + callee.calls.reduce((m, c) => Math.max(m, edgeWorstCase(c)), 0);
-    if (call.timeout < callee.latency * 2) {
+    const inner = callee.calls.filter((c) => !c.optional).map((c) => c.timeout);
+    const calleeWorst = callee.latency + (callee.mode === 'parallel' ? Math.max(0, ...inner) : inner.reduce((a, b) => a + b, 0));
+    if (call.timeout < typical * 1.5) {
       findings.push({
         id: 'timeout-too-tight',
         severity: 'error',
-        title: `Timeout on ${label} is shorter than the callee's normal latency`,
-        detail: `${label} times out after ${call.timeout}ms but ${call.to} needs about ${callee.latency.toFixed(0)}ms of local work before any queueing.`,
+        title: `Timeout on ${label} is too close to normal latency`,
+        detail: `${label} times out after ${call.timeout}ms but ${call.to} typically needs ${typical.toFixed(0)}ms before any queueing.`,
         where,
-        fix: `Raise the timeout on ${label} to at least ${(callee.latency * 4).toFixed(0)}ms, or reduce ${call.to} latency.`,
+        fix: `Raise the timeout on ${label} to at least ${(typical * 3).toFixed(0)}ms, or reduce ${call.to} latency.`,
       });
-    } else if (callee.calls.length && call.timeout < calleeWorst * 0.5) {
+    } else if (inner.length && call.timeout < calleeWorst) {
       findings.push({
         id: 'timeout-inversion',
         severity: 'warning',
         title: `Timeout inversion on ${label}`,
-        detail: `${from} waits ${call.timeout}ms, but ${call.to} may spend up to ${calleeWorst.toFixed(0)}ms on its own downstream calls. ${from} will time out and retry while ${call.to} is still working, which doubles load on the slow dependency.`,
+        detail: `${from} waits ${call.timeout}ms, but ${call.to} allows ${calleeWorst.toFixed(0)}ms for a single attempt at its own downstream calls. ${from} will time out and retry while ${call.to} is still working, which doubles load on the slow dependency.`,
         where,
         fix: `Make timeouts decrease down the call chain: give ${label} a timeout above ${call.to}'s own timeouts, or shorten ${call.to}'s downstream timeouts.`,
       });
@@ -138,7 +147,7 @@ export function analyze(t: Topology): Analysis {
       if (call.retryBudget === null) {
         findings.push({
           id: 'no-retry-budget',
-          severity: call.retries >= 2 ? 'error' : 'warning',
+          severity: 'warning',
           title: `Retries on ${label} have no budget`,
           detail: `${label} retries up to ${call.retries} time(s) with no cap on retry volume. When ${call.to} slows down, every request multiplies into ${1 + call.retries} attempts and the extra load keeps ${call.to} slow.`,
           where,
@@ -148,7 +157,7 @@ export function analyze(t: Topology): Analysis {
       if (call.backoff === 0) {
         findings.push({
           id: 'no-backoff',
-          severity: 'error',
+          severity: 'warning',
           title: `Retries on ${label} fire immediately`,
           detail: `${label} retries with no backoff, so a failure produces an instant burst of ${1 + call.retries}x traffic.`,
           where,
@@ -199,7 +208,7 @@ export function analyze(t: Topology): Analysis {
         fix: `Cap ${s.name} queue near ${svc.concurrency * 4} so overload fails fast.`,
       });
     }
-    if (!svc.dropExpired && (svc.calls.length > 0 || s.depth >= 1)) {
+    if (!svc.dropExpired) {
       const callers = edges(t).filter((e) => e.call.to === s.name && e.call.retries > 0);
       if (callers.length) {
         findings.push({
@@ -214,39 +223,34 @@ export function analyze(t: Topology): Analysis {
     }
   }
 
-  // Amplification: product of worst-case attempts along the heaviest path.
-  const amp = new Map<string, number>([[CLIENT, 1]]);
-  let amplification = 1;
-  const walk = (from: string, factor: number) => {
-    const calls = from === CLIENT ? [t.client.call] : t.services[from]!.calls;
-    for (const c of calls) {
-      const next = factor * (1 + c.retries) * c.fanout * c.probability;
-      if (next > (amp.get(c.to) ?? 0)) {
-        amp.set(c.to, next);
-        amplification = Math.max(amplification, next);
-        walk(c.to, next);
-      }
+  // Amplification compounds along each path. Merge paths weighted by traffic.
+  const worst = new Map<string, number>([[t.client.call.to, t.client.rps * edgeAmplification(t.client.call)]]);
+  for (const name of order) {
+    for (const c of t.services[name]!.calls) {
+      worst.set(c.to, (worst.get(c.to) ?? 0) + (worst.get(name) ?? 0) * c.probability * c.fanout * edgeAmplification(c));
     }
-  };
-  walk(CLIENT, 1);
+  }
+  let amplification = 1;
+  let worstService = t.client.call.to;
+  for (const name of order) {
+    const base = rps.get(name) ?? 0;
+    const f = base ? (worst.get(name) ?? 0) / base : 1;
+    if (f > amplification) {
+      amplification = f;
+      worstService = name;
+    }
+  }
   if (amplification > t.policy.maxAmplification) {
     findings.push({
       id: 'amplification',
       severity: 'error',
       title: `Retries can amplify load ${amplification.toFixed(1)}x`,
-      detail: `Stacked retries along the call chain let one client request turn into ${amplification.toFixed(1)} attempts at the deepest service. The policy limit is ${t.policy.maxAmplification}x.`,
-      where: order,
+      detail: `Stacked retries along the call chain can push ${worstService} to ${amplification.toFixed(1)}x its normal traffic. The policy limit is ${t.policy.maxAmplification}x.`,
+      where: [worstService],
       fix: 'Retry at one layer only, or add retry budgets at every layer that retries.',
     });
   }
 
-  // Critical path of worst-case latency.
-  const pathWorst = new Map<string, number>();
-  for (const name of [...order].reverse()) {
-    const s = t.services[name]!;
-    const down = s.calls.map(edgeWorstCase);
-    pathWorst.set(name, s.latency + (s.mode === 'parallel' ? Math.max(0, ...down) : down.reduce((a, b) => a + b, 0)));
-  }
   const criticalPathMs = edgeWorstCase(t.client.call);
 
   const rank: Record<Severity, number> = { error: 0, warning: 1, info: 2 };

@@ -1,6 +1,6 @@
 import { cloneTopology, edges, type Topology } from './model.js';
 import { simulate } from './simulate.js';
-import { verdict, type VerdictKind } from './verdict.js';
+import { isFailure, verdict, type VerdictKind } from './verdict.js';
 
 export interface Candidate {
   id: string;
@@ -26,7 +26,7 @@ export interface RemediationResult {
 export interface RemediationReport {
   baseline: { verdict: VerdictKind; recoverySuccess: number; success: number };
   results: RemediationResult[];
-  /** The single cheapest change that restores recovery, if any. */
+  /** The least invasive change that restores recovery, if the baseline fails. */
   best: RemediationResult | null;
 }
 
@@ -45,7 +45,17 @@ export function candidates(t: Topology): Candidate[] {
       },
     });
   }
-  if (retrying.some((e) => e.call.jitter < 1)) {
+  if (retrying.some((e) => e.from !== 'client') && t.client.call.retries > 0) {
+    list.push({
+      id: 'edge-only-retries',
+      title: 'Retry only at the edge',
+      change: 'Keep retries on the client call and remove them from every inner call.',
+      apply: (x) => {
+        for (const s of Object.values(x.services)) for (const c of s.calls) c.retries = 0;
+      },
+    });
+  }
+  if (retrying.some((e) => e.call.jitter < 1 && e.call.backoff > 0)) {
     list.push({
       id: 'full-jitter',
       title: 'Use full jitter',
@@ -87,7 +97,7 @@ export function candidates(t: Topology): Candidate[] {
       },
     });
   }
-  list.push({
+  if (Object.values(t.services).some((s) => s.queue > s.concurrency * 4)) list.push({
     id: 'shallower-queues',
     title: 'Shorten queues',
     change: 'Cap every queue at four times the service concurrency so overload fails fast.',
@@ -104,6 +114,13 @@ export function candidates(t: Topology): Candidate[] {
     },
   });
   return list;
+}
+
+/** Return a copy of the topology with one candidate fix applied. */
+export function applyFix(t: Topology, id: string): Topology {
+  const out = cloneTopology(t);
+  candidates(t).find((c) => c.id === id)?.apply(out);
+  return out;
 }
 
 /** Simulate each candidate fix and rank the ones that restore recovery. */
@@ -126,13 +143,13 @@ export function remediate(t: Topology, seed?: number): RemediationReport {
       success: result.client.success,
       p99: result.client.p99,
       amplification: result.amplification,
-      fixes: v.kind === 'healthy' || v.kind === 'degraded',
+      fixes: !isFailure(v.kind),
     };
   });
 
-  const rank: Record<VerdictKind, number> = { healthy: 0, degraded: 1, metastable: 2, collapsed: 3 };
-  results.sort((a, b) => rank[a.verdict] - rank[b.verdict] || b.recoverySuccess - a.recoverySuccess || a.p99 - b.p99);
-  const best = results.find((r) => r.fixes) ?? null;
+  // Array.prototype.sort is stable, so ties keep the least invasive fix first.
+  const best = isFailure(base.verdict.kind) ? (results.find((r) => r.fixes) ?? null) : null;
+  results.sort((a, b) => Number(b.fixes) - Number(a.fixes) || (a.fixes ? 0 : b.recoverySuccess - a.recoverySuccess));
   return {
     baseline: { verdict: base.verdict.kind, recoverySuccess: base.verdict.recoverySuccess, success: base.result.client.success },
     results,

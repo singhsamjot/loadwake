@@ -46,8 +46,7 @@ services:
   it('propagates fan-out into downstream request rates', () => {
     const a = analyze(load('examples/read-fanout.yaml'));
     const shard = a.services.find((s) => s.name === 'shard')!;
-    // 40 req/s, and the client retries once, so originals reaching feed are 40.
-    expect(shard.rps).toBeCloseTo(40 * 8, 5);
+    expect(shard.rps).toBeCloseTo(100 * 8, 5);
   });
 
   it('sorts findings with errors first', () => {

@@ -1,17 +1,10 @@
-# The same checkout path after the fixes loadwake recommends: retry budgets,
-# full jitter, one retry layer, deadline propagation and shorter queues.
+# The same checkout path and capacity, with a safer retry and timeout policy.
 name: checkout-hardened
-description: Checkout path with retry budgets, jitter, breakers and deadline propagation.
+description: Checkout path with nested timeouts, retry budgets, jitter and deadline propagation.
 
 client:
-  rps: 90
-  call:
-    to: api
-    timeout: 2s
-    retries: 1
-    backoff: 100ms
-    jitter: 1
-    retryBudget: 0.1
+  rps: 110
+  call: { to: api, timeout: 3s, retries: 1, backoff: 100ms, jitter: 1, retryBudget: 0.1 }
 
 services:
   api:
@@ -20,20 +13,8 @@ services:
     latency: 10ms
     dropExpired: true
     calls:
-      - to: orders
-        timeout: 2s
-        retries: 1
-        backoff: 50ms
-        jitter: 1
-        retryBudget: 0.1
-        breaker: true
-      - to: payments
-        timeout: 2s
-        retries: 1
-        backoff: 50ms
-        jitter: 1
-        retryBudget: 0.1
-        breaker: true
+      - { to: orders, timeout: 600ms }
+      - { to: payments, timeout: 2s, retries: 1, backoff: 50ms, jitter: 1, retryBudget: 0.1 }
 
   orders:
     concurrency: 32
@@ -41,14 +22,9 @@ services:
     latency: 25ms
     dropExpired: true
     calls:
-      - to: orders-db
-        timeout: 500ms
+      - { to: orders-db, timeout: 300ms }
 
-  orders-db:
-    concurrency: 24
-    queue: 96
-    latency: 12ms
-    dropExpired: true
+  orders-db: { concurrency: 24, queue: 96, latency: 12ms, dropExpired: true }
 
   payments:
     concurrency: 28
@@ -56,30 +32,15 @@ services:
     latency: 20ms
     dropExpired: true
     calls:
-      - to: provider
-        timeout: 1500ms
-        retries: 1
-        backoff: 80ms
-        jitter: 1
-        retryBudget: 0.1
-        breaker: true
+      - { to: provider, timeout: 1s, retries: 1, backoff: 80ms, jitter: 1, retryBudget: 0.1, breaker: true }
 
-  provider:
-    concurrency: 12
-    queue: 48
-    latency: 60ms
-    variability: 0.4
-    dropExpired: true
+  provider: { concurrency: 12, queue: 48, latency: 60ms, variability: 0.4, dropExpired: true }
 
 simulation:
-  duration: 60s
+  duration: 90s
   seed: 7
   faults:
-    - service: provider
-      start: 15s
-      duration: 12s
-      capacity: 0.2
-      latency: 4
+    - { service: provider, start: 15s, duration: 12s, capacity: 0.2, latency: 4 }
 
 policy:
   maxAmplification: 8

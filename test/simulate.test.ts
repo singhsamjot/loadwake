@@ -82,14 +82,14 @@ simulation: { duration: 10s, seed: 4 }
     const t = load('examples/checkout.yaml');
     const v = verdict(t, simulate(t));
     expect(v.baselineSuccess).toBeGreaterThan(0.9);
-    expect(['metastable', 'collapsed']).toContain(v.kind);
+    expect(v.kind).toBe('metastable');
   });
 
   it('shows the hardened checkout recovering', () => {
     const t = load('examples/checkout-hardened.yaml');
     const v = verdict(t, simulate(t));
     expect(v.recoverySuccess).toBeGreaterThan(0.9);
-    expect(['healthy', 'degraded']).toContain(v.kind);
+    expect(v.kind).toBe('degraded');
   });
 
   it('counts retries as amplification', () => {
