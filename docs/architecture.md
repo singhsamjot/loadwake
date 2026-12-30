@@ -1,57 +1,65 @@
 # Architecture
 
-loadwake has four layers. Each one is a pure function over plain data, so the CLI, the browser demo and the library all share the same engine.
+The engine in `src/core` is a set of pure functions over plain data. The CLI, the browser demo and the library all run the same code.
 
-## 1. Parser
+## Parser
 
-`src/core/parse.ts` reads YAML or JSON, applies defaults, and validates the result. Every problem is collected and reported together with its path, for example `services.api.calls[1].timeout`. The parser rejects unknown fields, call cycles, references to missing services, oversized documents, and runs that would generate more than 200,000 client requests.
+`parse.ts` reads YAML or JSON, applies defaults and validates. Problems are collected and reported together with their paths, such as `services.api.calls[1].timeout`. `serializeTopology` writes the model back out, and the tests check that every example round-trips.
 
-`serializeTopology` writes a normalized topology back to YAML, and the test suite checks that parsing the output reproduces the same model.
+## Static analysis
 
-## 2. Static analysis
+`analyze.ts` walks the graph in topological order and computes, per service:
 
-`src/core/analyze.ts` walks the call graph from the client and computes, for each service, the original request rate, the mean service time including downstream calls, and the offered concurrency from Little's law. It then reports:
+- **Request rate**, scaled by `fanout` and `probability` along every path.
+- **Service time**, local latency plus downstream calls (summed when sequential, the maximum when parallel).
+- **Utilization**, from Little's law: `rps × service time ÷ concurrency`.
+- **Worst-case amplification**, the product of `1 + retries` along each path. A retry budget caps an edge at `1 + min(retries, retryBudget)`.
 
-| Finding | Meaning |
+| Finding | Severity | Condition |
+| --- | --- | --- |
+| `amplification` | error | Worst-case amplification exceeds `policy.maxAmplification`. |
+| `timeout-too-tight` | error | Timeout is under 1.5× the callee's typical service time. |
+| `high-utilization` | warning, error at 100% | Utilization exceeds `policy.maxUtilization`. |
+| `timeout-inversion` | warning | The caller waits less than one attempt at the callee's own calls. |
+| `no-retry-budget` | warning | An edge retries without a budget. |
+| `no-backoff`, `low-jitter` | warning | Retries are immediate or synchronized. |
+| `deep-queue` | warning | Queue holds more than 20× concurrency. |
+| `no-breaker` | info | Unbudgeted retries without a circuit breaker. |
+| `no-deadline-propagation` | info | A retried service keeps working after callers give up. |
+
+## Simulator
+
+`simulate.ts` is a discrete-event simulation driven by a binary heap ordered by time and insertion sequence.
+
+- **Arrivals** follow a Poisson process. Arrivals use their own random stream, so two policies compared with the same seed see the same traffic.
+- **Services** have a fixed number of workers and a bounded FIFO queue. A request holds its worker for its whole lifetime, including time spent waiting on downstream calls. This is the thread-per-request model, and it reproduces worker exhaustion spreading upstream.
+- **Latency** is lognormal with the configured mean and coefficient of variation.
+- **Timeouts** end the caller's wait. By default the callee keeps working on the abandoned attempt.
+- **`dropExpired`** models deadline propagation. The service discards work at dequeue and before each downstream call if any caller up the chain has given up, and it stops retrying on behalf of that work.
+- **Retries** apply to errors, timeouts and rejections, with exponential backoff and jitter.
+- **Retry budgets** are token buckets. Each first attempt adds `retryBudget` tokens and each retry spends one. The bucket holds about ten seconds of credit.
+- **Circuit breakers** open when the failure ratio in a sliding window reaches the threshold. After the cooldown a single probe is let through.
+- **Faults** compose. Overlapping multipliers multiply and the highest error rate wins.
+
+### Metrics
+
+Outcomes and attempts are attributed to the time bucket in which the originating client request started. Amplification at a service is the number of attempts divided by the traffic expected with no retries anywhere in the graph, so retries caused upstream are counted and a draining queue is not mistaken for a storm.
+
+## Verdict
+
+| Verdict | Condition |
 | --- | --- |
-| `timeout-too-tight` | The caller gives up before the callee can finish its own work. |
-| `timeout-inversion` | The caller's timeout is shorter than the callee's downstream budget, so retries pile onto a dependency that is still working. |
-| `no-retry-budget` | Retries are unbounded, so a slowdown multiplies traffic. |
-| `no-backoff`, `low-jitter` | Retries fire immediately or in synchronized waves. |
-| `high-utilization` | Offered load is above the policy threshold, where queueing delay grows sharply. |
-| `deep-queue` | The queue hides overload until requests are already past their deadlines. |
-| `no-deadline-propagation` | The service keeps working on requests whose caller has already retried. |
-| `amplification` | Stacked retries exceed the policy limit. |
+| `healthy` | Success stays above `minRecovery` throughout. |
+| `degraded` | Success dips during or after the fault and recovers. |
+| `metastable` | Healthy before the fault, still below `minRecovery` in the last 15% of the run. |
+| `collapsed` | Below `minRecovery` before any fault. |
 
-## 3. Simulator
+Leave enough time after the last fault for a slow but genuine recovery. A run that ends too early can report a slow recovery as metastable.
 
-`src/core/simulate.ts` is a discrete-event simulation. Time advances from event to event rather than in fixed steps.
+## Sweep and remediation
 
-Events:
+`sweep.ts` reruns the simulation across a range of loads. `remediate.ts` tries one change at a time, ordered from least to most invasive, and recommends the first that restores recovery.
 
-- `client` — a new request arrives. Inter-arrival times are exponential, so arrivals are a Poisson process.
-- `arrive` — an attempt reaches a service. It starts immediately if a worker is free, joins the queue, or is rejected when the queue is full.
-- `local` — local processing finishes. The service then issues its downstream calls, sequentially or in parallel.
-- `timeout` — the caller stops waiting. The attempt may be retried after a backoff with optional jitter, subject to the retry budget and circuit breaker.
-- `retry` — a retry attempt starts.
-- `fault` — a fault begins or ends, changing capacity, latency, error rate or client load.
+## Limits
 
-Each service has a concurrency limit and a bounded queue. Processing time is lognormal with a configurable coefficient of variation. When `dropExpired` is set, a service discards queued work whose caller has already given up; without it, abandoned work keeps consuming capacity, which is the mechanism that sustains a metastable failure.
-
-The random number generator is mulberry32, seeded from the topology, so a run is reproducible across machines.
-
-The simulator records per-bucket success rate, latency percentiles, utilization and retry amplification, plus per-service totals for attempts, timeouts, rejections and shed work.
-
-## 4. Verdict, sweep and remediation
-
-`verdict.ts` compares three windows: before the fault, during the fault, and the tail of the run. If the tail stays below `policy.minRecovery` after the fault has ended, the run is classified as metastable.
-
-`sweep.ts` re-runs the simulation across a range of client loads and reports the highest load that still recovers and the lowest load that tips over.
-
-`remediate.ts` applies one candidate change at a time — retry budgets, full jitter, circuit breakers, fewer retries, dropping expired work, shorter queues, more capacity — re-simulates, and ranks the results.
-
-## Determinism and limits
-
-Given the same topology and seed, every command produces the same numbers. That makes the verdict usable as a CI gate.
-
-The model is deliberately simple. It does not represent connection pools, kernel accept queues, garbage collection pauses, or adaptive concurrency. Treat the output as a way to compare designs and to find retry amplification, then confirm with production measurements.
+The model leaves out connection pools, autoscaling, caches, garbage collection pauses, hedged requests and adaptive concurrency. For asynchronous services that do not hold a worker while waiting downstream, set `concurrency` high and let the constrained dependency carry the limit.

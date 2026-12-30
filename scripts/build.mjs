@@ -1,5 +1,5 @@
 import { build, context } from 'esbuild';
-import { chmodSync, cpSync, mkdirSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
@@ -7,7 +7,7 @@ import { extname, join, normalize } from 'node:path';
 const serve = process.argv.includes('--serve');
 const watch = process.argv.includes('--watch') || serve;
 
-const shared = { bundle: true, sourcemap: true, logLevel: 'info', target: 'es2022' };
+const shared = { bundle: true, sourcemap: watch, logLevel: 'info', target: 'es2022' };
 
 const cli = {
   ...shared,
@@ -41,10 +41,13 @@ const web = {
   loader: { '.yaml': 'text' },
 };
 
+const worker = { ...web, entryPoints: ['web/src/worker.ts'], outfile: 'web/dist/worker.js' };
+
 function copyStatic() {
   mkdirSync('web/dist', { recursive: true });
   cpSync('web/index.html', 'web/dist/index.html');
   cpSync('web/styles.css', 'web/dist/styles.css');
+  cpSync('web/logo.svg', 'web/dist/logo.svg');
 }
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.map': 'application/json', '.svg': 'image/svg+xml' };
@@ -65,7 +68,7 @@ async function startServer(port) {
 }
 
 if (watch) {
-  for (const cfg of [cli, lib, web]) {
+  for (const cfg of [cli, lib, web, worker]) {
     const ctx = await context(cfg);
     await ctx.watch();
   }
@@ -73,7 +76,10 @@ if (watch) {
   chmodSync('dist/cli.js', 0o755);
   if (serve) await startServer(Number(process.env.PORT ?? 5173));
 } else {
+  rmSync('dist', { recursive: true, force: true });
+  rmSync('web/dist', { recursive: true, force: true });
   await build(cli);
+  await build(worker);
   await build(lib);
   await build(web);
   copyStatic();

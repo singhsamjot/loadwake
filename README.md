@@ -1,57 +1,87 @@
-# loadwake
+<p align="center"><img src="web/logo.svg" width="64" alt="loadwake logo"></p>
 
-Find retry storms and metastable failures in a service call graph before they ship.
+<h1 align="center">loadwake</h1>
 
-A service can look healthy, survive a brief slowdown, and then stay down after the slowdown ends. The usual cause is retries: callers time out, retry, and the extra load keeps the dependency slow, which causes more timeouts. loadwake models that loop. You describe services, timeouts, retries, queues and capacity in YAML. It checks the configuration, simulates a fault, and tells you whether the system recovers or stays stuck.
+<p align="center"><b>Find retry storms and metastable failures in your service graph before they ship.</b></p>
 
-**[Live demo](https://singhsamjot.github.io/loadwake/)** · runs entirely in the browser
+<p align="center">
+  <a href="https://singhsamjot.github.io/loadwake/">Live demo</a> ·
+  <a href="docs/topology.md">Topology reference</a> ·
+  <a href="docs/architecture.md">How it works</a>
+</p>
+
+A service can look healthy, hit a brief slowdown, and stay down long after the slowdown ends. Retries are a common cause. Callers time out and retry, the extra load keeps the dependency slow, and that causes more timeouts. This is a [metastable failure](https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf).
+
+loadwake lets you describe services, timeouts, retries, queues and capacity in YAML. It checks the configuration, simulates a fault, reports whether the system recovers, and tests which fix would help.
+
+![The loadwake demo showing a checkout system that stays down after a 12 second fault](docs/images/demo.png)
 
 ## What it does
 
-- **Static checks** for timeout inversions, retries without backoff or jitter, missing retry budgets, deep queues, and services running too close to capacity.
-- **Deterministic simulation** of the call graph, including timeouts, retries, retry budgets, circuit breakers, queues, and faults that cut capacity or add latency.
-- **Metastability verdict**: healthy, degraded, metastable, or collapsed, based on whether success returns after the trigger is removed.
-- **Load sweep** that finds the request rate where the system tips over.
-- **Remediation search** that re-simulates candidate fixes (retry budgets, jitter, breakers, deadline propagation, shorter queues, more capacity) and ranks the ones that restore recovery.
+- **Static checks** for compounded retry amplification, timeout inversions, missing retry budgets, deep queues and services running near capacity.
+- **Deterministic simulation** of timeouts, backoff and jitter, retry budgets, circuit breakers, deadline propagation, fan-out and overlapping faults.
+- **A verdict** of `healthy`, `degraded`, `metastable` or `collapsed`, based on whether success returns after the trigger is removed.
+- **Load sweep** that finds the traffic level where the system stops recovering.
+- **Fix search** that simulates each candidate change and recommends the least invasive one that works.
 
 ## Quick start
 
-```bash
-npx loadwake check examples/checkout.yaml
-npx loadwake simulate examples/checkout.yaml
-npx loadwake sweep examples/checkout.yaml
-npx loadwake fix examples/checkout.yaml
-npx loadwake report examples/checkout.yaml --out report.md
-```
-
-From a clone:
+Requires Node.js 22.12 or later.
 
 ```bash
 git clone https://github.com/singhsamjot/loadwake.git
 cd loadwake
-npm install
-npm run check
-node dist/cli.js simulate examples/checkout.yaml
+npm ci
+npm link
+
+loadwake simulate examples/checkout.yaml
 ```
 
-The fragile checkout example fails to recover from a 12 second slowdown in the payment provider. The hardened example, with retry budgets, jitter, breakers and deadline propagation, survives the same fault.
+In this example a payment provider slows down for 12 seconds. Every layer retries without a budget, and the system never comes back:
 
 ```text
 $ loadwake simulate examples/checkout.yaml
   verdict        metastable
-  Metastable failure: success falls to 56.3% during the fault and is still 0.0% at the end of the run, long after the trigger was removed.
+  Metastable failure: success is still 0.0% at the end of the run, 63s after the trigger was removed.
+  baseline 100.0%   during fault 0.6%   after fault 0.0%
+  success  ██████████▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
+```
 
+The same services, with the same capacity and a safer retry policy, recover:
+
+```text
 $ loadwake simulate examples/checkout-hardened.yaml
   verdict        degraded
-  The fault drops success to 26.3%, and the system recovers to 100.0% within 4.0s.
+  The fault drops success to 1.2% on average, and the system recovers to 100.0% within 5.3s.
+  success  ██████████▁▁▁▁▁▁▁▁▁▁████████████████████████████████████████
 ```
+
+### Docker
+
+```bash
+docker build -t loadwake .
+docker run --rm -v "$PWD:/work" loadwake simulate examples/checkout.yaml
+```
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `loadwake check <file>` | Static analysis of timeouts, retries and capacity |
+| `loadwake simulate <file>` | Run the simulation and print a verdict |
+| `loadwake sweep <file> [--from N --to N --steps N]` | Find the load where recovery fails |
+| `loadwake fix <file> [--apply fixed.yaml]` | Rank candidate fixes and optionally write the fixed topology |
+| `loadwake report <file> [--out report.md]` | Full Markdown report |
+| `loadwake fmt <file>` | Normalize a topology file |
+
+Every analysis command accepts `--json`, `--seed`, `--rps` and `--out`. Use `-` to read from stdin. Exit code `0` means the policy passed, `1` means it failed, and `2` means invalid input.
 
 ## Topology format
 
 ```yaml
 name: checkout
 client:
-  rps: 90
+  rps: 110
   call: { to: api, timeout: 3s, retries: 3, backoff: 20ms }
 services:
   api:
@@ -63,80 +93,83 @@ services:
         timeout: 1500ms
         retries: 3
         backoff: 10ms
-        retryBudget: 0.1   # optional
-        breaker: true      # optional
+        jitter: 1
+        retryBudget: 0.1   # retries limited to 10% of traffic
+        breaker: true
   provider:
     concurrency: 12
     latency: 60ms
-    dropExpired: true      # stop working on requests whose caller gave up
+    dropExpired: true      # stop work once the caller has given up
 simulation:
-  duration: 60s
+  duration: 90s
   seed: 7
   faults:
-    - service: provider
-      start: 15s
-      duration: 12s
-      capacity: 0.2        # 20% of normal concurrency
-      latency: 4           # 4x normal latency
+    - { service: provider, start: 15s, duration: 12s, capacity: 0.2, latency: 4 }
 policy:
   maxAmplification: 8
   minRecovery: 0.95
-  failOn: error
 ```
 
-Durations accept `ms`, `s` and `m`. Unknown fields are rejected so typos fail loudly. See [docs/topology.md](docs/topology.md) and [docs/schema.json](docs/schema.json).
+Unknown fields are rejected. See the [topology reference](docs/topology.md), the [JSON Schema](docs/schema.json) and the [examples](examples), which include an LLM gateway and a fan-out read path.
+
+## Use in CI
+
+Keep a topology file next to your service configuration and fail the pull request when a change makes the system fragile:
+
+```yaml
+- uses: actions/checkout@v7
+  with: { repository: singhsamjot/loadwake, path: .loadwake }
+- run: npm ci --prefix .loadwake
+- run: node .loadwake/dist/cli.js simulate ops/topology.yaml
+```
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  yaml[Topology YAML] --> parse[Parser and validator]
+  yaml[Topology YAML] --> parse[Parser]
   parse --> analyze[Static analysis]
   parse --> sim[Discrete-event simulator]
-  sim --> verdict[Metastability verdict]
+  sim --> verdict[Verdict]
   sim --> sweep[Load sweep]
-  sim --> fix[Remediation search]
-  analyze --> cli[CLI and reports]
-  verdict --> cli
-  sweep --> cli
-  fix --> cli
-  analyze --> web[Browser demo]
-  verdict --> web
+  sim --> fix[Fix search]
+  analyze --> out[CLI, library and browser demo]
+  verdict --> out
+  sweep --> out
+  fix --> out
 ```
 
-The simulator is a single-threaded event loop with a binary heap, a seeded PRNG, and per-service concurrency and queues. The same seed always produces the same run, so a verdict can be checked into CI. Details are in [docs/architecture.md](docs/architecture.md).
-
-## CI
-
-`loadwake check` and `loadwake simulate` exit with status 1 when the policy fails, so a topology file can gate a pull request:
-
-```yaml
-- run: npx loadwake simulate topology.yaml
-```
+The engine has no I/O and one runtime dependency, a YAML parser. The browser demo runs the same engine in a Web Worker. [docs/architecture.md](docs/architecture.md) covers the model and its assumptions.
 
 ## Library
 
 ```ts
-import { parseTopology, run } from 'loadwake';
+import { parseTopology, run, remediate } from 'loadwake';
 
-const report = run(parseTopology(yaml));
-console.log(report.verdict.kind, report.verdict.summary);
+const topology = parseTopology(yaml);
+const { verdict, analysis } = run(topology);
+if (verdict.kind === 'metastable') console.log(remediate(topology).best);
 ```
 
 ## Development
 
 ```bash
-npm install
-npm run typecheck
-npm test
-npm run build
-npm run dev        # serves the browser demo on http://127.0.0.1:5173
+npm ci
+npm run check   # typecheck, test and build
+npm run dev     # demo on http://127.0.0.1:5173
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## Limits
 
-loadwake is a model, not a load test. Latencies are lognormal, arrivals are Poisson, and a service is a concurrency limit plus a queue. Use it to compare designs and catch retry amplification, then confirm with real traffic. It does not model connection pools, kernel queues, or adaptive concurrency controllers.
+loadwake is a model. Arrivals are Poisson, latencies are lognormal, and each request holds a worker while it waits on downstream calls. Use it to compare designs and catch retry amplification, then confirm with real load tests.
+
+## Related work
+
+- Bronson et al., [Metastable Failures in Distributed Systems](https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf), HotOS 2021
+- [bluebell](https://github.com/Blueprint-UServices/bluebell), which searches for metastable failures in microservice systems
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE)

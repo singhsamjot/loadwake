@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/singhsamjot/loadwake/docs/schema.json",
+  "$id": "https://raw.githubusercontent.com/singhsamjot/loadwake/main/docs/schema.json",
   "title": "loadwake topology",
   "type": "object",
   "additionalProperties": false,
