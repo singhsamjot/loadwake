@@ -1,0 +1,65 @@
+{
+  "name": "loadwake",
+  "version": "0.1.0",
+  "description": "Find retry storms and metastable failures in a service call graph before they ship.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Samjot Singh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/singhsamjot/loadwake.git"
+  },
+  "homepage": "https://singhsamjot.github.io/loadwake/",
+  "bugs": "https://github.com/singhsamjot/loadwake/issues",
+  "keywords": [
+    "distributed-systems",
+    "resilience",
+    "retry-storm",
+    "metastable-failure",
+    "simulation",
+    "sre",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "loadwake": "dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/cli.js",
+    "dist/index.js",
+    "dist/types",
+    "examples",
+    "docs/schema.json"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run build",
+    "dev": "node scripts/build.mjs --serve",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}
