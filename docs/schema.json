@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/singhsamjot/loadwake/docs/schema.json",
+  "title": "loadwake topology",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["client", "services"],
+  "properties": {
+    "name": { "type": "string" },
+    "description": { "type": "string" },
+    "client": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["call"],
+      "properties": {
+        "rps": { "type": "number", "exclusiveMinimum": 0 },
+        "call": { "$ref": "#/$defs/call" }
+      }
+    },
+    "services": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/service" }
+    },
+    "simulation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "duration": { "$ref": "#/$defs/duration" },
+        "seed": { "type": "integer", "minimum": 0 },
+        "faults": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/fault" } }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxAmplification": { "type": "number", "minimum": 1 },
+        "maxUtilization": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "minRecovery": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "failOn": { "enum": ["error", "warning", "never"] }
+      }
+    }
+  },
+  "$defs": {
+    "duration": {
+      "oneOf": [
+        { "type": "number" },
+        { "type": "string", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)\\s*$" }
+      ]
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "concurrency": { "type": "integer", "minimum": 1 },
+        "queue": { "type": "integer", "minimum": 0 },
+        "latency": { "$ref": "#/$defs/duration" },
+        "variability": { "type": "number", "minimum": 0 },
+        "errorRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "dropExpired": { "type": "boolean" },
+        "mode": { "enum": ["sequential", "parallel"] },
+        "calls": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/call" } }
+      }
+    },
+    "call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["to"],
+      "properties": {
+        "to": { "type": "string" },
+        "timeout": { "$ref": "#/$defs/duration" },
+        "retries": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "backoff": { "$ref": "#/$defs/duration" },
+        "backoffMultiplier": { "type": "number", "minimum": 1 },
+        "jitter": { "type": "number", "minimum": 0, "maximum": 1 },
+        "retryBudget": { "type": ["number", "null"], "minimum": 0 },
+        "breaker": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                "minRequests": { "type": "integer", "minimum": 1 },
+                "window": { "$ref": "#/$defs/duration" },
+                "cooldown": { "$ref": "#/$defs/duration" }
+              }
+            }
+          ]
+        },
+        "fanout": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "probability": { "type": "number", "minimum": 0, "maximum": 1 },
+        "optional": { "type": "boolean" }
+      }
+    },
+    "fault": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "service": { "type": ["string", "null"] },
+        "start": { "$ref": "#/$defs/duration" },
+        "duration": { "$ref": "#/$defs/duration" },
+        "capacity": { "type": "number", "minimum": 0 },
+        "latency": { "type": "number", "exclusiveMinimum": 0 },
+        "errorRate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "load": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    }
+  }
+}
