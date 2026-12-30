@@ -1,0 +1,317 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { analyze } from '../core/analyze.js';
+import { ConfigError, formatDuration, parseTopology, serializeTopology } from '../core/parse.js';
+import { remediate } from '../core/remediate.js';
+import { simulate } from '../core/simulate.js';
+import { sweep } from '../core/sweep.js';
+import { verdict } from '../core/verdict.js';
+import type { Topology } from '../core/model.js';
+
+const VERSION = '0.1.0';
+
+const HELP = `loadwake ${VERSION} - find retry storms and metastable failures before they ship
+
+Usage
+  loadwake check <file>            Static analysis of timeouts, retries and capacity
+  loadwake simulate <file>         Run the discrete-event simulation and report a verdict
+  loadwake sweep <file>            Sweep client load to find the tipping point
+  loadwake fix <file>              Simulate candidate fixes and rank them
+  loadwake report <file>           Run everything and write a Markdown or JSON report
+  loadwake fmt <file>              Normalize a topology file
+
+Options
+  --json                 Emit JSON instead of text
+  --seed <n>             Override the simulation seed
+  --rps <n>              Override client requests per second
+  --from <n> --to <n>    Load range for sweep
+  --steps <n>            Number of sweep points (default 8)
+  --out <file>           Write output to a file
+  --no-color             Disable ANSI colour
+  -h, --help             Show this help
+  -v, --version          Show the version
+
+Exit codes
+  0  policy satisfied      1  policy violated      2  invalid input or usage
+`;
+
+interface Args {
+  command: string;
+  file: string | null;
+  json: boolean;
+  seed?: number;
+  rps?: number;
+  from?: number;
+  to?: number;
+  steps?: number;
+  out?: string;
+  color: boolean;
+}
+
+class UsageError extends Error {}
+
+function parseArgs(argv: string[]): Args {
+  const args: Args = { command: '', file: null, json: false, color: process.stdout.isTTY === true && !process.env.NO_COLOR };
+  const rest: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    const value = () => {
+      const v = argv[++i];
+      if (v === undefined) throw new UsageError(`${a} needs a value`);
+      return v;
+    };
+    const num = () => {
+      const n = Number(value());
+      if (!Number.isFinite(n)) throw new UsageError(`${a} needs a number`);
+      return n;
+    };
+    switch (a) {
+      case '--json': args.json = true; break;
+      case '--no-color': args.color = false; break;
+      case '--seed': args.seed = num(); break;
+      case '--rps': args.rps = num(); break;
+      case '--from': args.from = num(); break;
+      case '--to': args.to = num(); break;
+      case '--steps': args.steps = num(); break;
+      case '--out': args.out = value(); break;
+      case '-h': case '--help': args.command = 'help'; break;
+      case '-v': case '--version': args.command = 'version'; break;
+      default:
+        if (a.startsWith('-')) throw new UsageError(`unknown option ${a}`);
+        rest.push(a);
+    }
+  }
+  if (!args.command) args.command = rest[0] ?? 'help';
+  args.file = rest[1] ?? (args.command === 'help' || args.command === 'version' ? null : rest[0] ?? null);
+  if (rest.length && ['help', 'version'].includes(args.command)) args.file = null;
+  return args;
+}
+
+const paint = (on: boolean) => ({
+  red: (s: string) => (on ? `\u001b[31m${s}\u001b[0m` : s),
+  yellow: (s: string) => (on ? `\u001b[33m${s}\u001b[0m` : s),
+  green: (s: string) => (on ? `\u001b[32m${s}\u001b[0m` : s),
+  dim: (s: string) => (on ? `\u001b[2m${s}\u001b[0m` : s),
+  bold: (s: string) => (on ? `\u001b[1m${s}\u001b[0m` : s),
+});
+
+function load(args: Args): Topology {
+  if (!args.file) throw new UsageError(`${args.command} needs a topology file`);
+  let text: string;
+  try {
+    text = args.file === '-' ? readFileSync(0, 'utf8') : readFileSync(args.file, 'utf8');
+  } catch (e) {
+    throw new UsageError(`cannot read ${args.file}: ${(e as Error).message}`);
+  }
+  const t = parseTopology(text);
+  if (args.rps !== undefined) t.client.rps = args.rps;
+  if (args.seed !== undefined) t.simulation.seed = args.seed;
+  return t;
+}
+
+function pct(x: number): string {
+  return `${(x * 100).toFixed(1)}%`;
+}
+
+/** Sparkline of a 0..1 series using block characters. */
+function sparkline(values: number[]): string {
+  const blocks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+  return values.map((v) => blocks[Math.min(7, Math.max(0, Math.round(v * 7)))]!).join('');
+}
+
+function emit(args: Args, text: string): void {
+  if (args.out) writeFileSync(args.out, text.endsWith('\n') ? text : `${text}\n`);
+  else process.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
+}
+
+function policyFailed(t: Topology, severities: string[]): boolean {
+  if (t.policy.failOn === 'never') return false;
+  if (t.policy.failOn === 'warning') return severities.some((s) => s === 'error' || s === 'warning');
+  return severities.includes('error');
+}
+
+export function main(argv: string[]): number {
+  let args: Args;
+  try {
+    args = parseArgs(argv);
+  } catch (e) {
+    process.stderr.write(`${(e as Error).message}\n\n${HELP}`);
+    return 2;
+  }
+  const c = paint(args.color);
+
+  try {
+    switch (args.command) {
+      case 'help':
+        process.stdout.write(HELP);
+        return 0;
+      case 'version':
+        process.stdout.write(`${VERSION}\n`);
+        return 0;
+
+      case 'fmt': {
+        const t = load(args);
+        emit(args, serializeTopology(t));
+        return 0;
+      }
+
+      case 'check': {
+        const t = load(args);
+        const a = analyze(t);
+        if (args.json) {
+          emit(args, JSON.stringify(a, null, 2));
+        } else {
+          const lines = [c.bold(`${t.name}: static analysis`), ''];
+          for (const s of a.services) {
+            lines.push(`  ${s.name.padEnd(18)} ${s.rps.toFixed(1).padStart(8)} req/s  ${pct(s.utilization).padStart(7)} utilized  ${s.serviceTimeMs.toFixed(0).padStart(6)}ms service time`);
+          }
+          lines.push('', `  worst-case amplification ${a.amplification.toFixed(1)}x`, '');
+          if (!a.findings.length) lines.push(c.green('  no findings'));
+          for (const f of a.findings) {
+            const tag = f.severity === 'error' ? c.red('error  ') : f.severity === 'warning' ? c.yellow('warning') : c.dim('info   ');
+            lines.push(`  ${tag} ${f.title}`, c.dim(`          ${f.detail}`));
+            if (f.fix) lines.push(c.dim(`          fix: ${f.fix}`));
+          }
+          emit(args, lines.join('\n'));
+        }
+        return policyFailed(t, a.findings.map((f) => f.severity)) ? 1 : 0;
+      }
+
+      case 'simulate': {
+        const t = load(args);
+        const r = simulate(t);
+        const v = verdict(t, r);
+        if (args.json) {
+          emit(args, JSON.stringify({ verdict: v, simulation: r }, null, 2));
+        } else {
+          const tone = v.kind === 'healthy' ? c.green : v.kind === 'degraded' ? c.yellow : c.red;
+          const lines = [
+            c.bold(`${t.name}: simulation`),
+            '',
+            `  verdict        ${tone(v.kind)}`,
+            `  ${v.summary}`,
+            '',
+            `  client success ${pct(r.client.success)}   p50 ${formatDuration(r.client.p50)}   p99 ${formatDuration(r.client.p99)}`,
+            `  baseline ${pct(v.baselineSuccess)}   during fault ${pct(v.faultSuccess)}   after fault ${pct(v.recoverySuccess)}`,
+            `  peak amplification ${v.peakAmplification.toFixed(2)}x`,
+            '',
+            `  success  ${sparkline(r.timeline.map((b) => b.success))}`,
+            '',
+          ];
+          for (const s of r.services) {
+            lines.push(`  ${s.name.padEnd(18)} ${String(s.attempts).padStart(8)} attempts  ${s.amplification.toFixed(2)}x  ${String(s.timedOut).padStart(6)} timeouts  ${String(s.rejected).padStart(6)} rejected  ${String(s.shed).padStart(6)} shed`);
+          }
+          if (r.truncated) lines.push('', c.yellow('  run truncated at the request cap'));
+          emit(args, lines.join('\n'));
+        }
+        return v.kind === 'metastable' || v.kind === 'collapsed' ? 1 : 0;
+      }
+
+      case 'sweep': {
+        const t = load(args);
+        const s = sweep(t, {
+          ...(args.from !== undefined ? { from: args.from } : {}),
+          ...(args.to !== undefined ? { to: args.to } : {}),
+          ...(args.steps !== undefined ? { steps: args.steps } : {}),
+        });
+        if (args.json) {
+          emit(args, JSON.stringify(s, null, 2));
+        } else {
+          const lines = [c.bold(`${t.name}: load sweep`), ''];
+          for (const p of s.points) {
+            const tone = p.verdict === 'healthy' ? c.green : p.verdict === 'degraded' ? c.yellow : c.red;
+            lines.push(`  ${p.rps.toFixed(1).padStart(8)} req/s  ${pct(p.recoverySuccess).padStart(7)} recovered  p99 ${formatDuration(p.p99).padStart(8)}  ${p.amplification.toFixed(2)}x  ${tone(p.verdict)}`);
+          }
+          lines.push('', `  safe up to ${s.safeRps ?? 'below the swept range'} req/s`, `  tips over at ${s.tippingRps ?? 'no point in the swept range'} req/s`);
+          emit(args, lines.join('\n'));
+        }
+        return s.tippingRps !== null && s.tippingRps <= t.client.rps ? 1 : 0;
+      }
+
+      case 'fix': {
+        const t = load(args);
+        const rep = remediate(t);
+        if (args.json) {
+          emit(args, JSON.stringify(rep, null, 2));
+        } else {
+          const lines = [c.bold(`${t.name}: remediation search`), '', `  baseline ${rep.baseline.verdict} (${pct(rep.baseline.recoverySuccess)} after the fault)`, ''];
+          for (const r of rep.results) {
+            const tone = r.fixes ? c.green : c.red;
+            lines.push(`  ${tone(r.fixes ? 'fixes ' : 'no    ')} ${r.title.padEnd(20)} ${r.verdict.padEnd(11)} ${pct(r.recoverySuccess).padStart(7)} recovered  p99 ${formatDuration(r.p99)}`);
+            lines.push(c.dim(`         ${r.change}`));
+          }
+          lines.push('', rep.best ? c.green(`  recommended: ${rep.best.title} - ${rep.best.change}`) : c.red('  no single change restores recovery; combine fixes or add capacity'));
+          emit(args, lines.join('\n'));
+        }
+        return rep.baseline.verdict === 'metastable' || rep.baseline.verdict === 'collapsed' ? 1 : 0;
+      }
+
+      case 'report': {
+        const t = load(args);
+        const a = analyze(t);
+        const r = simulate(t);
+        const v = verdict(t, r);
+        const s = sweep(t, { steps: 6 });
+        const fix = remediate(t);
+        if (args.json) {
+          emit(args, JSON.stringify({ analysis: a, simulation: r, verdict: v, sweep: s, remediation: fix }, null, 2));
+        } else {
+          const md = [
+            `# ${t.name}`,
+            '',
+            t.description ? `${t.description}\n` : '',
+            `**Verdict: ${v.kind}.** ${v.summary}`,
+            '',
+            '## Simulation',
+            '',
+            '| Metric | Value |',
+            '| --- | --- |',
+            `| Client success | ${pct(r.client.success)} |`,
+            `| Baseline success | ${pct(v.baselineSuccess)} |`,
+            `| Success during fault | ${pct(v.faultSuccess)} |`,
+            `| Success after fault | ${pct(v.recoverySuccess)} |`,
+            `| p99 latency | ${formatDuration(r.client.p99)} |`,
+            `| Peak amplification | ${v.peakAmplification.toFixed(2)}x |`,
+            '',
+            '## Load sweep',
+            '',
+            `Safe up to ${s.safeRps ?? 'below the swept range'} req/s; tips over at ${s.tippingRps ?? 'no swept point'} req/s.`,
+            '',
+            '| Load | Recovered | p99 | Amplification | Verdict |',
+            '| --- | --- | --- | --- | --- |',
+            ...s.points.map((p) => `| ${p.rps} req/s | ${pct(p.recoverySuccess)} | ${formatDuration(p.p99)} | ${p.amplification.toFixed(2)}x | ${p.verdict} |`),
+            '',
+            '## Findings',
+            '',
+            ...(a.findings.length ? a.findings.map((f) => `- **${f.severity}** ${f.title}. ${f.detail}${f.fix ? ` _Fix: ${f.fix}_` : ''}`) : ['- No findings.']),
+            '',
+            '## Remediation',
+            '',
+            '| Change | Verdict | Recovered | Fixes |',
+            '| --- | --- | --- | --- |',
+            ...fix.results.map((x) => `| ${x.title} | ${x.verdict} | ${pct(x.recoverySuccess)} | ${x.fixes ? 'yes' : 'no'} |`),
+            '',
+            fix.best ? `Recommended: **${fix.best.title}**. ${fix.best.change}` : 'No single change restores recovery.',
+            '',
+          ];
+          emit(args, md.join('\n'));
+        }
+        return v.kind === 'metastable' || v.kind === 'collapsed' ? 1 : 0;
+      }
+
+      default:
+        process.stderr.write(`unknown command ${args.command}\n\n${HELP}`);
+        return 2;
+    }
+  } catch (e) {
+    if (e instanceof ConfigError) {
+      process.stderr.write(`${e.message}\n`);
+      return 2;
+    }
+    if (e instanceof UsageError) {
+      process.stderr.write(`${e.message}\n\n${HELP}`);
+      return 2;
+    }
+    process.stderr.write(`loadwake failed: ${(e as Error).message}\n`);
+    return 2;
+  }
+}

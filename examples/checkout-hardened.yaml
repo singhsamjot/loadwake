@@ -1,0 +1,88 @@
+# The same checkout path after the fixes loadwake recommends: retry budgets,
+# full jitter, one retry layer, deadline propagation and shorter queues.
+name: checkout-hardened
+description: Checkout path with retry budgets, jitter, breakers and deadline propagation.
+
+client:
+  rps: 90
+  call:
+    to: api
+    timeout: 2s
+    retries: 1
+    backoff: 100ms
+    jitter: 1
+    retryBudget: 0.1
+
+services:
+  api:
+    concurrency: 48
+    queue: 192
+    latency: 10ms
+    dropExpired: true
+    calls:
+      - to: orders
+        timeout: 2s
+        retries: 1
+        backoff: 50ms
+        jitter: 1
+        retryBudget: 0.1
+        breaker: true
+      - to: payments
+        timeout: 2s
+        retries: 1
+        backoff: 50ms
+        jitter: 1
+        retryBudget: 0.1
+        breaker: true
+
+  orders:
+    concurrency: 32
+    queue: 128
+    latency: 25ms
+    dropExpired: true
+    calls:
+      - to: orders-db
+        timeout: 500ms
+
+  orders-db:
+    concurrency: 24
+    queue: 96
+    latency: 12ms
+    dropExpired: true
+
+  payments:
+    concurrency: 28
+    queue: 112
+    latency: 20ms
+    dropExpired: true
+    calls:
+      - to: provider
+        timeout: 1500ms
+        retries: 1
+        backoff: 80ms
+        jitter: 1
+        retryBudget: 0.1
+        breaker: true
+
+  provider:
+    concurrency: 12
+    queue: 48
+    latency: 60ms
+    variability: 0.4
+    dropExpired: true
+
+simulation:
+  duration: 60s
+  seed: 7
+  faults:
+    - service: provider
+      start: 15s
+      duration: 12s
+      capacity: 0.2
+      latency: 4
+
+policy:
+  maxAmplification: 8
+  maxUtilization: 0.8
+  minRecovery: 0.95
+  failOn: error

@@ -1,0 +1,77 @@
+# A checkout path that looks healthy until the payment provider slows down.
+# Retries at two layers with no budget turn a 10 second blip into an outage
+# that outlives the blip.
+name: checkout
+description: Storefront checkout calling orders, payments and a payment provider.
+
+client:
+  rps: 90
+  call:
+    to: api
+    timeout: 3s
+    retries: 3
+    backoff: 20ms
+    jitter: 0
+
+services:
+  api:
+    concurrency: 48
+    queue: 960
+    latency: 10ms
+    calls:
+      - to: orders
+        timeout: 2s
+        retries: 2
+        backoff: 20ms
+      - to: payments
+        timeout: 2s
+        retries: 3
+        backoff: 20ms
+
+  orders:
+    concurrency: 32
+    queue: 640
+    latency: 25ms
+    calls:
+      - to: orders-db
+        timeout: 500ms
+        retries: 1
+        backoff: 10ms
+
+  orders-db:
+    concurrency: 24
+    queue: 480
+    latency: 12ms
+
+  payments:
+    concurrency: 28
+    queue: 560
+    latency: 20ms
+    calls:
+      - to: provider
+        timeout: 1500ms
+        retries: 3
+        backoff: 10ms
+
+  provider:
+    concurrency: 12
+    queue: 600
+    latency: 60ms
+    variability: 0.4
+
+simulation:
+  duration: 60s
+  seed: 7
+  faults:
+    # The provider loses most of its capacity for 12 seconds.
+    - service: provider
+      start: 15s
+      duration: 12s
+      capacity: 0.2
+      latency: 4
+
+policy:
+  maxAmplification: 8
+  maxUtilization: 0.8
+  minRecovery: 0.95
+  failOn: error
