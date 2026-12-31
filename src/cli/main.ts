@@ -12,7 +12,7 @@ import { sweep } from '../core/sweep.js';
 import { isFailure, verdict, type VerdictKind } from '../core/verdict.js';
 import type { Topology } from '../core/model.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 const HELP = `loadwake ${VERSION} - find retry storms and metastable failures before they ship
 
