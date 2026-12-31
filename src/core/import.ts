@@ -35,6 +35,8 @@ export interface ImportStats {
   /** Requests that reached the entry service from outside the topology. */
   requests: number;
   windowMs: number;
+  /** Metric points read from the same export, when metrics were present. */
+  points?: number;
 }
 
 export interface ImportResult {
@@ -780,12 +782,17 @@ export function renderImport(r: ImportResult): string {
     const node = doc.getIn(f.path, true);
     if (node instanceof Scalar) node.comment = ` ${TAG[f.source]}: ${f.note}`;
   }
+  const fromMetrics = (r.stats.points ?? 0) > 0 && r.stats.spans === 0;
   doc.commentBefore = [
     ' Written by loadwake import. The comment on each value says where it came from:',
-    '   measured  computed from spans',
-    '   inferred  a judgement about what the spans mean',
-    '   ASSUMED   a placeholder. Traces do not record it, so replace it before trusting a verdict',
-    ' Traces also do not show retryBudget, breaker, jitter or dropExpired. They are',
+    fromMetrics ? '   measured  computed from metrics' : '   measured  computed from spans',
+    fromMetrics ? '   inferred  a judgement about what the metrics mean' : '   inferred  a judgement about what the spans mean',
+    fromMetrics
+      ? '   ASSUMED   a placeholder. The export does not record it, so replace it before trusting a verdict'
+      : '   ASSUMED   a placeholder. Traces do not record it, so replace it before trusting a verdict',
+    fromMetrics
+      ? ' Metrics also do not show retryBudget, breaker, jitter or dropExpired. They are'
+      : ' Traces also do not show retryBudget, breaker, jitter or dropExpired. They are',
     ' left at the loadwake defaults, which means off.',
     ...(r.warnings.length ? ['', ' Notes from this import:', ...r.warnings.map((w) => ` - ${w}`)] : []),
   ].join('\n');

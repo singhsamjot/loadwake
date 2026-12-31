@@ -6,7 +6,7 @@ The engine in `src/core` is a set of pure functions over plain data. The CLI, th
 
 `parse.ts` reads YAML or JSON, applies defaults and validates. Problems are collected and reported together with their paths, such as `services.api.calls[1].timeout`. `serializeTopology` writes the model back out, and the tests check that every example round-trips.
 
-## Trace import
+## Trace and metrics import
 
 `otlp.ts` reads OTLP JSON into plain spans and `import.ts` turns the spans into a topology. The import runs in four steps:
 
@@ -16,6 +16,8 @@ The engine in `src/core` is a set of pure functions over plain data. The CLI, th
 4. Fill in placeholders for what traces do not record, and tag every value as measured, inferred or assumed.
 
 The result is rendered to YAML and parsed again, so an import always returns a topology the parser accepts. [importing-traces.md](importing-traces.md) lists the rules for each field.
+
+`otlp-metrics.ts` reads an OTLP metrics export. `import-metrics.ts` builds a topology from request-duration metrics, and uses a concurrency or queue limit only when a metric records that configured maximum. Occupancy metrics and timeout counts do not fill those fields. When an export contains both traces and metrics, traces build the call graph and metrics may replace an assumed limit. [importing-metrics.md](importing-metrics.md) lists the rules.
 
 ## Static analysis
 

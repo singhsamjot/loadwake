@@ -1,6 +1,6 @@
 # Importing OpenTelemetry traces
 
-`loadwake import` builds a first topology from exported traces, so you can start from observed calls and latencies and fill in the limits yourself.
+`loadwake import` builds a first topology from exported traces, so you can start from observed calls and latencies and fill in the limits yourself. The same command also reads [metrics](importing-metrics.md).
 
 ```bash
 loadwake import traces.jsonl --out topology.yaml

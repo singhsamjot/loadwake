@@ -1,0 +1,110 @@
+{
+  "resourceMetrics": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "api" } }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "metrics": [
+            {
+              "name": "http.server.request.duration",
+              "unit": "s",
+              "histogram": {
+                "aggregationTemporality": 2,
+                "dataPoints": [
+                  {
+                    "attributes": [
+                      { "key": "http.response.status_code", "value": { "intValue": "200" } }
+                    ],
+                    "startTimeUnixNano": "1798600000000000000",
+                    "timeUnixNano": "1798600010000000000",
+                    "count": "40",
+                    "sum": 2
+                  }
+                ]
+              }
+            },
+            {
+              "name": "http.client.request.duration",
+              "unit": "s",
+              "histogram": {
+                "aggregationTemporality": 2,
+                "dataPoints": [
+                  {
+                    "attributes": [
+                      { "key": "server.address", "value": { "stringValue": "payments" } },
+                      { "key": "http.response.status_code", "value": { "intValue": "200" } }
+                    ],
+                    "startTimeUnixNano": "1798600000000000000",
+                    "timeUnixNano": "1798600010000000000",
+                    "count": "40",
+                    "sum": 1.2
+                  }
+                ]
+              }
+            },
+            {
+              "name": "http.server.active_requests",
+              "unit": "{request}",
+              "sum": {
+                "aggregationTemporality": 2,
+                "isMonotonic": false,
+                "dataPoints": [
+                  {
+                    "startTimeUnixNano": "1798600000000000000",
+                    "timeUnixNano": "1798600010000000000",
+                    "asInt": "3"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "payments" } }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "metrics": [
+            {
+              "name": "http.server.request.duration",
+              "unit": "s",
+              "histogram": {
+                "aggregationTemporality": 2,
+                "dataPoints": [
+                  {
+                    "attributes": [
+                      { "key": "http.response.status_code", "value": { "intValue": "200" } }
+                    ],
+                    "startTimeUnixNano": "1798600000000000000",
+                    "timeUnixNano": "1798600010000000000",
+                    "count": "40",
+                    "sum": 1.12
+                  },
+                  {
+                    "attributes": [
+                      { "key": "http.response.status_code", "value": { "intValue": "500" } },
+                      { "key": "error.type", "value": { "stringValue": "500" } }
+                    ],
+                    "startTimeUnixNano": "1798600000000000000",
+                    "timeUnixNano": "1798600010000000000",
+                    "count": "4",
+                    "sum": 0.16
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

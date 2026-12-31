@@ -112,7 +112,8 @@ function describeForeign(doc: unknown): string | null {
   return null;
 }
 
-function decode(text: string): { docs: unknown[]; truncated: boolean } {
+/** Decode one OTLP JSON document or a JSON Lines export. Shared by traces and metrics. */
+export function decodeOtlp(text: string): { docs: unknown[]; truncated: boolean } {
   const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   try {
     return { docs: [JSON.parse(body)], truncated: false };
@@ -136,7 +137,7 @@ function decode(text: string): { docs: unknown[]; truncated: boolean } {
 
 export function parseOtlp(text: string): SpanSet {
   if (!text.trim()) throw new ImportError('input is empty');
-  const { docs, truncated } = decode(text);
+  const { docs, truncated } = decodeOtlp(text);
 
   const spans: Span[] = [];
   const namespaces: string[] = [];
