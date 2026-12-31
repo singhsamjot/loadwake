@@ -3,6 +3,8 @@ import { findingAnnotations, verdictAnnotation } from './github.js';
 import { ensemble } from '../core/ensemble.js';
 import { analyze } from '../core/analyze.js';
 import { ConfigError, LIMITS, formatDuration, parseTopology, serializeTopology } from '../core/parse.js';
+import { importTraces, renderImport, type Source } from '../core/import.js';
+import { IMPORT_LIMITS, ImportError } from '../core/otlp.js';
 import { applyFix, remediate, type RemediationReport } from '../core/remediate.js';
 import { simulate } from '../core/simulate.js';
 import { sweep } from '../core/sweep.js';
@@ -20,6 +22,7 @@ Usage
   loadwake fix <file>              Simulate candidate fixes and rank them
   loadwake report <file>           Run everything and write a Markdown or JSON report
   loadwake fmt <file>              Normalize a topology file
+  loadwake import <traces>         Build a topology from OpenTelemetry traces (OTLP JSON)
 
 Options
   --json                 Emit JSON instead of text
@@ -30,13 +33,15 @@ Options
   --rps <n>              Override client requests per second
   --from <n> --to <n>    Load range for sweep
   --steps <n>            Number of sweep points (default 8)
+  --entry <service>      With import, the service that receives client traffic
+  --sampling <ratio>     With import, share of traces kept by sampling, such as 0.1
   --apply <file>         With fix, write the topology with the recommended fix applied
   --out <file>           Write output to a file
   --no-color             Disable ANSI colour
   -h, --help             Show this help
   -v, --version          Show the version
 
-Use - as <file> to read from stdin.
+Use - as <file> or <traces> to read from stdin.
 
 Exit codes
   0  policy satisfied      1  policy violated      2  invalid input or usage
@@ -56,6 +61,8 @@ interface Args {
   steps?: number;
   out?: string;
   apply?: string;
+  entry?: string;
+  sampling?: number;
   color: boolean;
 }
 
@@ -89,6 +96,8 @@ function parseArgs(argv: string[]): Args {
       case '--steps': args.steps = num(); break;
       case '--out': args.out = value(); break;
       case '--apply': args.apply = value(); break;
+      case '--entry': args.entry = value(); break;
+      case '--sampling': args.sampling = num(); break;
       case '-h': case '--help': args.command = 'help'; break;
       case '-v': case '--version': args.command = 'version'; break;
       default:
@@ -107,6 +116,9 @@ function parseArgs(argv: string[]): Args {
   if (args.maxFailure !== undefined && args.runs === undefined) throw new UsageError('--max-failure requires --runs');
   if (args.runs !== undefined && args.command !== 'simulate') throw new UsageError('--runs is only supported by simulate');
   if (args.github && (!['check', 'simulate'].includes(args.command) || args.json || args.runs !== undefined)) throw new UsageError('--github works with check or a single simulate run, without --json');
+  if ((args.entry !== undefined || args.sampling !== undefined) && args.command !== 'import') throw new UsageError('--entry and --sampling are only supported by import');
+  if (args.sampling !== undefined && (args.sampling <= 0 || args.sampling > 1)) throw new UsageError('--sampling must be above 0 and at most 1');
+  if (args.sampling !== undefined && args.rps !== undefined) throw new UsageError('use either --sampling or --rps, not both');
   if (args.out) args.color = false;
   return args;
 }
@@ -121,15 +133,18 @@ const paint = (on: boolean) => ({
 
 let source = '';
 
-function load(args: Args): Topology {
-  if (!args.file) throw new UsageError(`${args.command} needs a topology file`);
-  let text: string;
+function read(args: Args, what: string, maxBytes: number): string {
+  if (!args.file) throw new UsageError(`${args.command} needs a ${what}`);
   try {
-    if (args.file !== '-' && statSync(args.file).size > LIMITS.inputBytes) throw new Error('file is too large');
-    text = args.file === '-' ? readFileSync(0, 'utf8') : readFileSync(args.file, 'utf8');
+    if (args.file !== '-' && statSync(args.file).size > maxBytes) throw new Error('file is too large');
+    return args.file === '-' ? readFileSync(0, 'utf8') : readFileSync(args.file, 'utf8');
   } catch (e) {
     throw new UsageError(`cannot read ${args.file}: ${(e as Error).message}`);
   }
+}
+
+function load(args: Args): Topology {
+  const text = read(args, 'topology file', LIMITS.inputBytes);
   source = text;
   const t = parseTopology(text);
   if (args.rps !== undefined) {
@@ -139,6 +154,8 @@ function load(args: Args): Topology {
   if (args.seed !== undefined) t.simulation.seed = args.seed;
   return t;
 }
+
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 function pct(x: number): string {
   return `${(x * 100).toFixed(1)}%`;
@@ -200,6 +217,25 @@ export function main(argv: string[]): number {
       case 'fmt': {
         const t = load(args);
         emit(args, serializeTopology(t));
+        return 0;
+      }
+
+      case 'import': {
+        const r = importTraces(read(args, 'trace file', IMPORT_LIMITS.inputBytes), {
+          ...(args.entry !== undefined ? { entry: args.entry } : {}),
+          ...(args.rps !== undefined ? { rps: args.rps } : {}),
+          ...(args.sampling !== undefined ? { sampling: args.sampling } : {}),
+          ...(args.seed !== undefined ? { seed: args.seed } : {}),
+        });
+        emit(args, args.json ? JSON.stringify(r, null, 2) : renderImport(r));
+        // The summary goes to stderr so the topology can be piped into another command.
+        const n = (s: Source) => r.fields.filter((f) => f.source === s).length;
+        const lines = [
+          `imported ${plural(r.stats.spans, 'span')} from ${plural(r.stats.traces, 'trace')}: ${plural(Object.keys(r.topology.services).length, 'service')}, ${r.topology.client.rps} req/s into ${r.topology.client.call.to}`,
+          `${n('measured')} values measured, ${n('inferred')} inferred, ${n('assumed')} assumed. Replace the values marked ASSUMED before trusting a verdict.`,
+          ...r.warnings.map((w) => `note: ${w}`),
+        ];
+        process.stderr.write(`${lines.join('\n')}\n`);
         return 0;
       }
 
@@ -382,7 +418,7 @@ export function main(argv: string[]): number {
         return 2;
     }
   } catch (e) {
-    if (e instanceof ConfigError) {
+    if (e instanceof ConfigError || e instanceof ImportError) {
       process.stderr.write(`${e.message}\n`);
       return 2;
     }

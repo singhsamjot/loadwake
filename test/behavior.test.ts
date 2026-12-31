@@ -105,7 +105,7 @@ describe('faults and verdicts', () => {
 });
 
 describe('examples', () => {
-  for (const f of readdirSync('examples')) {
+  for (const f of readdirSync('examples').filter((x) => x.endsWith('.yaml'))) {
     it(`${f} round-trips`, () => {
       const t = parseTopology(readFileSync(`examples/${f}`, 'utf8'));
       expect(parseTopology(serializeTopology(t))).toEqual(t);

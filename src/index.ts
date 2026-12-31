@@ -6,6 +6,8 @@ export * from './core/verdict.js';
 export * from './core/sweep.js';
 export * from './core/ensemble.js';
 export * from './core/remediate.js';
+export * from './core/otlp.js';
+export * from './core/import.js';
 export { Rng } from './core/rng.js';
 
 import { analyze, type Analysis } from './core/analyze.js';
