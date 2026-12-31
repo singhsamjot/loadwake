@@ -26,6 +26,7 @@ loadwake lets you describe services, timeouts, retries, queues and capacity in Y
 - **Load sweep** that finds the traffic level where the system stops recovering.
 - **Fix search** that simulates each candidate change and recommends the least invasive one, or combination, that works.
 - **Multi-seed runs** that report how often a design fails near its tipping point.
+- **Trace import** that builds a first topology from OpenTelemetry data and marks what it had to assume.
 - **Shareable links** in the browser demo, with the topology compressed into the URL.
 
 ## Quick start
@@ -67,6 +68,31 @@ docker build -t loadwake .
 docker run --rm -v "$PWD:/work" loadwake simulate examples/checkout.yaml
 ```
 
+## Start from real traces
+
+`loadwake import` reads an OpenTelemetry export (OTLP JSON) and writes a topology with the services, calls, rates and latencies it finds:
+
+```bash
+loadwake import examples/traces/checkout.jsonl --out topology.yaml
+```
+
+Part of the result:
+
+```yaml
+  payments:
+    concurrency: 20 # ASSUMED: set the worker or connection limit. This load keeps about 0.3 busy
+    queue: 200 # ASSUMED: set the queue or backlog limit
+    latency: 11.8ms # measured: mean time outside downstream calls, 40 requests
+    variability: 0.14 # measured: coefficient of variation of the same samples
+    calls:
+      - to: card-processor.shop.internal # measured: 40 calls, p99 77.2ms per attempt
+        timeout: 1s # ASSUMED: no timeout seen. Set the client timeout
+        retries: 2 # inferred: 4 calls retried, at most 2 times, judged from repeats of a failed call. The configured limit may be higher
+        backoff: 41.3ms # measured: median wait before the first retry, after any jitter
+```
+
+Traces do not record concurrency limits, queue sizes or timeouts. Replace the values marked `ASSUMED` and add a fault before you trust a verdict. [Importing traces](docs/importing-traces.md) covers how to export them, how each value is derived and what the import cannot see.
+
 ## Commands
 
 | Command | Purpose |
@@ -78,6 +104,7 @@ docker run --rm -v "$PWD:/work" loadwake simulate examples/checkout.yaml
 | `loadwake fix <file> [--apply fixed.yaml]` | Rank candidate fixes and optionally write the fixed topology |
 | `loadwake report <file> [--out report.md]` | Full Markdown report |
 | `loadwake fmt <file>` | Normalize a topology file |
+| `loadwake import <traces> [--entry SERVICE] [--sampling 0.1]` | Build a topology from OpenTelemetry traces |
 
 Every analysis command accepts `--json`, `--seed`, `--rps` and `--out`. Use `-` to read from stdin. Exit code `0` means the policy passed, `1` means it failed, and `2` means invalid input.
 
@@ -135,7 +162,9 @@ Keep a topology file next to your service configuration and fail the pull reques
 
 ```mermaid
 flowchart LR
-  yaml[Topology YAML] --> parse[Parser]
+  traces[OpenTelemetry traces] --> import[Trace import]
+  import --> yaml[Topology YAML]
+  yaml --> parse[Parser]
   parse --> analyze[Static analysis]
   parse --> sim[Discrete-event simulator]
   sim --> verdict[Verdict]
@@ -172,6 +201,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 ## Limits
 
 loadwake is a model. Arrivals are Poisson, latencies are lognormal, and each request holds a worker while it waits on downstream calls. Use it to compare designs and catch retry amplification, then confirm with real load tests.
+
+An imported topology is a starting point. Its measured values describe the traffic in the export, and its assumed values are placeholders.
 
 ## Related work
 

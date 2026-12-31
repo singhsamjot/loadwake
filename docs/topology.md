@@ -1,6 +1,6 @@
 # Topology reference
 
-A topology is a YAML or JSON document. Durations are strings with a unit: `250ms`, `2s`, `1.5m`. A bare number is interpreted as milliseconds.
+A topology is a YAML or JSON document. You can write it by hand or [generate a first version from OpenTelemetry traces](importing-traces.md). Durations are strings with a unit: `250ms`, `2s`, `1.5m`. A bare number is interpreted as milliseconds.
 
 ## Top level
 

@@ -6,6 +6,17 @@ The engine in `src/core` is a set of pure functions over plain data. The CLI, th
 
 `parse.ts` reads YAML or JSON, applies defaults and validates. Problems are collected and reported together with their paths, such as `services.api.calls[1].timeout`. `serializeTopology` writes the model back out, and the tests check that every example round-trips.
 
+## Trace import
+
+`otlp.ts` reads OTLP JSON into plain spans and `import.ts` turns the spans into a topology. The import runs in four steps:
+
+1. Link spans into trees and split each tree into requests, one per service visited.
+2. Find the calls each request made. A client span leads to the service that answered it, or to an uninstrumented dependency named by its attributes. Attempts are joined into one call when a failed attempt is followed by the same operation.
+3. Aggregate the requests per service: local latency, errors, fan-out, probability and whether calls overlap.
+4. Fill in placeholders for what traces do not record, and tag every value as measured, inferred or assumed.
+
+The result is rendered to YAML and parsed again, so an import always returns a topology the parser accepts. [importing-traces.md](importing-traces.md) lists the rules for each field.
+
 ## Static analysis
 
 `analyze.ts` walks the graph in topological order and computes, per service:
