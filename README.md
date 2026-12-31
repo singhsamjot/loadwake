@@ -26,7 +26,7 @@ loadwake lets you describe services, timeouts, retries, queues and capacity in Y
 - **Load sweep** that finds the traffic level where the system stops recovering.
 - **Fix search** that simulates each candidate change and recommends the least invasive one, or combination, that works.
 - **Multi-seed runs** that report how often a design fails near its tipping point.
-- **Trace import** that builds a first topology from OpenTelemetry data and marks what it had to assume.
+- **Trace and metrics import** that builds a first topology from OpenTelemetry data and marks what it had to assume.
 - **Shareable links** in the browser demo, with the topology compressed into the URL.
 
 ## Quick start
@@ -93,6 +93,16 @@ Part of the result:
 
 Traces do not record concurrency limits, queue sizes or timeouts. Replace the values marked `ASSUMED` and add a fault before you trust a verdict. [Importing traces](docs/importing-traces.md) covers how to export them, how each value is derived and what the import cannot see.
 
+## Start from metrics
+
+The same command reads an OpenTelemetry metrics export. Duration metrics give the call graph, rate and latency. A concurrency or queue limit is used only when the export records that limit, for example `jvm.executor.thread.limit` or `jvm.executor.queue.capacity`. Active-request counts and the current queue size are occupancy, not limits, so those fields stay `ASSUMED`. Timeouts stay `ASSUMED` because metrics record timeout errors, not the configured timeout.
+
+```bash
+loadwake import examples/metrics/checkout.json --out topology.yaml
+```
+
+`examples/metrics/checkout.json` is a small illustrative OTLP document written for this repository. It is not a production export. [Importing metrics](docs/importing-metrics.md) lists the metrics that are read and the ones that are ignored.
+
 ## Commands
 
 | Command | Purpose |
@@ -104,7 +114,7 @@ Traces do not record concurrency limits, queue sizes or timeouts. Replace the va
 | `loadwake fix <file> [--apply fixed.yaml]` | Rank candidate fixes and optionally write the fixed topology |
 | `loadwake report <file> [--out report.md]` | Full Markdown report |
 | `loadwake fmt <file>` | Normalize a topology file |
-| `loadwake import <traces> [--entry SERVICE] [--sampling 0.1]` | Build a topology from OpenTelemetry traces |
+| `loadwake import <export> [--entry SERVICE] [--sampling 0.1]` | Build a topology from OpenTelemetry traces or metrics |
 
 Every analysis command accepts `--json`, `--seed`, `--rps` and `--out`. Use `-` to read from stdin. Exit code `0` means the policy passed, `1` means it failed, and `2` means invalid input.
 
@@ -162,7 +172,8 @@ Keep a topology file next to your service configuration and fail the pull reques
 
 ```mermaid
 flowchart LR
-  traces[OpenTelemetry traces] --> import[Trace import]
+  traces[OpenTelemetry traces] --> import[Trace and metrics import]
+  metrics[OpenTelemetry metrics] --> import
   import --> yaml[Topology YAML]
   yaml --> parse[Parser]
   parse --> analyze[Static analysis]

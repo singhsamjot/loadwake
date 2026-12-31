@@ -3,7 +3,8 @@ import { findingAnnotations, verdictAnnotation } from './github.js';
 import { ensemble } from '../core/ensemble.js';
 import { analyze } from '../core/analyze.js';
 import { ConfigError, LIMITS, formatDuration, parseTopology, serializeTopology } from '../core/parse.js';
-import { importTraces, renderImport, type Source } from '../core/import.js';
+import { renderImport, type Source } from '../core/import.js';
+import { importTelemetry } from '../core/import-otlp.js';
 import { IMPORT_LIMITS, ImportError } from '../core/otlp.js';
 import { applyFix, remediate, type RemediationReport } from '../core/remediate.js';
 import { simulate } from '../core/simulate.js';
@@ -22,7 +23,7 @@ Usage
   loadwake fix <file>              Simulate candidate fixes and rank them
   loadwake report <file>           Run everything and write a Markdown or JSON report
   loadwake fmt <file>              Normalize a topology file
-  loadwake import <traces>         Build a topology from OpenTelemetry traces (OTLP JSON)
+  loadwake import <export>         Build a topology from OpenTelemetry traces or metrics (OTLP JSON)
 
 Options
   --json                 Emit JSON instead of text
@@ -41,7 +42,7 @@ Options
   -h, --help             Show this help
   -v, --version          Show the version
 
-Use - as <file> or <traces> to read from stdin.
+Use - as <file> or <export> to read from stdin.
 
 Exit codes
   0  policy satisfied      1  policy violated      2  invalid input or usage
@@ -221,7 +222,7 @@ export function main(argv: string[]): number {
       }
 
       case 'import': {
-        const r = importTraces(read(args, 'trace file', IMPORT_LIMITS.inputBytes), {
+        const r = importTelemetry(read(args, 'export file', IMPORT_LIMITS.inputBytes), {
           ...(args.entry !== undefined ? { entry: args.entry } : {}),
           ...(args.rps !== undefined ? { rps: args.rps } : {}),
           ...(args.sampling !== undefined ? { sampling: args.sampling } : {}),
@@ -230,8 +231,11 @@ export function main(argv: string[]): number {
         emit(args, args.json ? JSON.stringify(r, null, 2) : renderImport(r));
         // The summary goes to stderr so the topology can be piped into another command.
         const n = (s: Source) => r.fields.filter((f) => f.source === s).length;
+        const from = r.stats.spans
+          ? `${plural(r.stats.spans, 'span')} from ${plural(r.stats.traces, 'trace')}${r.stats.points ? ` and ${plural(r.stats.points, 'metric point')}` : ''}`
+          : plural(r.stats.points ?? 0, 'metric point');
         const lines = [
-          `imported ${plural(r.stats.spans, 'span')} from ${plural(r.stats.traces, 'trace')}: ${plural(Object.keys(r.topology.services).length, 'service')}, ${r.topology.client.rps} req/s into ${r.topology.client.call.to}`,
+          `imported ${from}: ${plural(Object.keys(r.topology.services).length, 'service')}, ${r.topology.client.rps} req/s into ${r.topology.client.call.to}`,
           `${n('measured')} values measured, ${n('inferred')} inferred, ${n('assumed')} assumed. Replace the values marked ASSUMED before trusting a verdict.`,
           ...r.warnings.map((w) => `note: ${w}`),
         ];

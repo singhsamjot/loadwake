@@ -7,7 +7,10 @@ export * from './core/sweep.js';
 export * from './core/ensemble.js';
 export * from './core/remediate.js';
 export * from './core/otlp.js';
+export * from './core/otlp-metrics.js';
 export * from './core/import.js';
+export * from './core/import-metrics.js';
+export * from './core/import-otlp.js';
 export { Rng } from './core/rng.js';
 
 import { analyze, type Analysis } from './core/analyze.js';
