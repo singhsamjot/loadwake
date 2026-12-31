@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - `loadwake import` also reads OpenTelemetry metrics in OTLP JSON or JSON Lines. Duration metrics supply the call graph, request rate, latency and error rate.
 - Concurrency and queue size are taken from the export only when it records a configured limit, such as `jvm.executor.thread.limit`, `jvm.executor.queue.capacity` or `db.client.connection.limit`. Occupancy metrics, including active requests and the current queue size, do not fill those fields. Timeouts stay `ASSUMED`, because metrics do not record the configured timeout.
